@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { logger } from './logger.js';
 import { readJson, debouncedWriter } from './store.js';
+import { biCamDoc, demBoQua } from './camdoc.js';
 
 /**
  * Module lắng nghe tin nhắn Zalo Web và lọc bỏ tin cũ.
@@ -24,7 +25,8 @@ const READY_TIMEOUT_MS = 35000;
 // Sau khi Zalo Web tự tải lại trang: chờ một chút rồi gắn lại observer (observer tự có giai đoạn khởi động)
 const RELOAD_SETTLE_MS = 5000;
 // Chữ giao diện không phải tin nhắn
-const UI_NOISE = /^(đang soạn tin|đang nhập|is typing|typing)/i;
+// Chữ giao diện / thông báo hệ thống, không phải tin nhắn (log 20/10: "Tin nhắn đã được thu hồi" bị ghi như tin mới)
+const UI_NOISE = /^(?:đang soạn tin|đang nhập|is typing|typing|tin nhắn đã được thu hồi|tin nhắn đã thu hồi|đã thu hồi (?:một )?tin nhắn|bạn đã thu hồi|message (?:was |has been )?(?:recalled|unsent))/i;
 
 // hash → thời điểm thấy lần đầu (ms)
 const seen = new Map();
@@ -40,9 +42,15 @@ function pruneSeen() {
     while (seen.size > MAX_SEEN) seen.delete(seen.keys().next().value);
 }
 
-function hasSeen(hash) {
+// Thanh bên chỉ ghi "Hình ảnh" cho mọi ảnh: ảnh gửi sau trong cùng đoạn chat vẫn là tin mới → chỉ chống trùng 2 phút
+// (đủ cho Zalo vẽ lại dòng xem trước vài lần; lớp trong trang đã chặn render lại: dòng xem trước phải đổi và nhãn giờ
+// phải là "Vài giây" / 1–2 phút)
+let seenTtlAnhMs = 2 * 60 * 1000;
+const LA_XEM_TRUOC_ANH = /^\[?(?:\d+\s+)?(?:hình ảnh|ảnh|image|photo)\]?$/i;
+
+function hasSeen(hash, ttl = SEEN_TTL_MS) {
     const at = seen.get(hash);
-    return at !== undefined && Date.now() - at < SEEN_TTL_MS;
+    return at !== undefined && Date.now() - at < ttl;
 }
 
 function rememberHash(hash) {
@@ -91,22 +99,45 @@ export function hasOnlyStaleTimes(rawText, now = new Date()) {
  * @param {import('playwright').Page} page
  * @param {Function} onMessageCallback - Callback khi có tin nhắn mới
  */
-export async function startMessageListener(page, onMessageCallback) {
+export async function startMessageListener(page, onMessageCallback, { onThuHoi = null } = {}) {
     logger.info('Đang khởi tạo bộ lắng nghe tin nhắn (tin cũ chỉ được ghi nhớ, không báo động)...');
+
+    // Tin bị thu hồi (src/thuhoi.js): { chat, msgId?, nguoi?, xemTruoc?, live }
+    try {
+        await page.exposeFunction('__dispatchZaloThuHoi', (ev) => {
+            if (!ev || typeof ev.chat !== 'string' || !onThuHoi) return;
+            const chat = ev.chat.trim().slice(0, 200);
+            if (!chat || biCamDoc(chat)) return;
+            Promise.resolve(onThuHoi({
+                chat,
+                msgId: typeof ev.msgId === 'string' ? ev.msgId.slice(0, 100) : '',
+                nguoi: String(ev.nguoi || '').slice(0, 200),
+                xemTruoc: String(ev.xemTruoc || '').slice(0, MAX_CONTENT_CHARS),
+                live: !!ev.live
+            })).catch(err => logger.warn(`[Listener] Lỗi khi xử lý tin thu hồi: ${err?.message || err}`));
+        });
+    } catch (e) {
+        if (!String(e.message).includes('has been already registered')) throw e;
+    }
 
     // 1. Nhận tin nhắn từ Trình duyệt (dữ liệu từ trang web → luôn kiểm tra kiểu & giới hạn độ dài)
     try {
         await page.exposeFunction('__dispatchZaloMessage', (msg) => {
             if (!msg || typeof msg.content !== 'string') return;
 
+            const sender = String(msg.sender || 'Tin nhắn Zalo').trim().slice(0, 200);
+            // Đoạn chat cấm đọc: bỏ trước mọi thứ (không ghi nhớ, không ghi log, không chuyển tiếp) — src/camdoc.js
+            if (biCamDoc(String(msg.groupName || sender))) {
+                demBoQua();
+                return;
+            }
             const raw = msg.content.slice(0, MAX_CONTENT_CHARS);
             const cleaned = cleanText(raw);
-            const sender = String(msg.sender || 'Tin nhắn Zalo').trim().slice(0, 200);
             if (!cleaned || cleaned.length < 2 || UI_NOISE.test(cleaned)) return;
             const msgId = typeof msg.msgId === 'string' ? msg.msgId.slice(0, 100) : '';
 
             const hash = getMessageHash(sender, cleaned, msgId);
-            if (hasSeen(hash)) return;
+            if (hasSeen(hash, !msgId && LA_XEM_TRUOC_ANH.test(cleaned) ? seenTtlAnhMs : SEEN_TTL_MS)) return;
             rememberHash(hash);
 
             // Tin cũ: đã ghi nhớ hash ở trên, không xử lý tiếp
@@ -130,6 +161,7 @@ export async function startMessageListener(page, onMessageCallback) {
                 isSelf: !!msg.isSelf,
                 file,                                        // { ten, dungLuong } — thẻ file
                 soAnh: Number(msg.soAnh) || 0,
+                tuHuy: !!msg.tuHuy,                          // (đoán) tin tự huỷ có đồng hồ đếm ngược
                 msgId,
                 guiLuc: Number(msg.guiLuc) || 0,                // lúc gửi thật (ms), 0 = không rõ
                 kind: msg.kind === 'chat' ? 'chat' : 'conv', // 'chat' = khung chat đang mở, 'conv' = thanh bên
@@ -208,6 +240,8 @@ function quanSatTrang() {
         bieuTuongXemTruoc: '.z-conv-message__preview-icon',
         gioXemTruoc: '.preview-time',
         anhNhieuNguoi: '.zavatar-multi',                         // ảnh đại diện ghép nhiều người = nhóm
+        // (đoán) tin tự huỷ có đồng hồ đếm ngược — chưa thấy trên trang thật
+        tuHuy: '[class*="countdown" i], [class*="self-destruct" i], [class*="selfdestruct" i], [class*="auto-delete" i], [class*="autodelete" i]',
         // Chat với chính mình ("My Documents" / "Cloud của tôi"): dòng ghim ở thanh bên + dòng phụ dưới tiêu đề
         chatRieng: '.msg-item[data-id="div_TabMsg_ThrdChFileXFER"]',
         tieuDePhuChatRieng: '#header [data-translate-inner="STR_SEND2ME_STATUS_TEXT_CLOUD"]'
@@ -240,6 +274,19 @@ function quanSatTrang() {
 
     const nhomTheoTen = new Map();      // tên đoạn chat → là nhóm? (học từ thanh bên)
     const xemTruocCu = new Map();       // tên đoạn chat → nội dung xem trước lần quét trước
+    const tinCuoi = new Map();          // tên đoạn chat → { nguoi, chu, luc } tin thật gần nhất đã báo
+    const THU_HOI = /^(?:tin nhắn đã được thu hồi|tin nhắn đã thu hồi|đã thu hồi (?:một )?tin nhắn|bạn đã thu hồi|message (?:was |has been )?(?:recalled|unsent))/i;
+    const chuanXT = s => String(s || '').replace(/(?:\.\.\.|…)\s*$/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+    // Zalo sửa CHỮ của dòng xem trước cho cùng một tin: hiện tên người được @nhắc chậm ("chúc Cô @..." →
+    // "nộp bài cho Cô @Lan ..."), ảnh / sticker tải xong... (log 20/10: một tin bị ghi 2 lần). Cùng người, trong 60
+    // giây, chữ này là phần đầu của chữ kia → cùng một tin, không báo lại.
+    function chiSuaChu(cu, h) {
+        if (!cu || cu.nguoi !== h.nguoi || Date.now() - cu.luc > 60000) return false;
+        const a = chuanXT(cu.chu), b = chuanXT(h.noiDung);
+        if (Math.min(a.length, b.length) < 6) return a === b;
+        return a.startsWith(b) || b.startsWith(a);
+    }
     let tenChatRieng = '';              // tên chat với chính mình (học từ thanh bên)
 
     function getChatTitle() {
@@ -359,8 +406,10 @@ function quanSatTrang() {
             isGroup,
             groupName: title,
             isSelf,
+            kenhCuaToi: rieng,                                   // chat với chính mình ("My Documents")
             file,
             soAnh,
+            tuHuy: !!item.querySelector(SEL.tuHuy),
             msgId: khungTin?.id || '',
             guiLuc: thoiDiemGui(khungTin, duLieu),
             gioGui: [...item.querySelectorAll(SEL.gioGui)].map(e => e.textContent.trim()).join('\n')
@@ -395,7 +444,7 @@ function quanSatTrang() {
         const nguoi = (ngEl?.textContent || '').trim().replace(/\s*:\s*$/, '');
         const rieng = muc.matches(SEL.chatRieng);
         const laToi = !rieng && /^(bạn|you)$/i.test(nguoi);
-        const noiDung = layChu(xt, ngEl).replace(/\n/g, ' ').trim();
+        const noiDung = layChu(xt, ngEl).replace(/\n/g, ' ').replace(/\s*(?:\.\.\.|…)\s*$/, '…').trim();
         // (đoán) xem trước của file: biểu tượng file + tên file
         const bieuTuong = xt.querySelector(`${SEL.bieuTuongXemTruoc} i`)?.className || '';
         const file = /file|attach/i.test(bieuTuong) && /\.[a-z0-9]{1,5}$/i.test(noiDung) ? { ten: noiDung, dungLuong: '' } : null;
@@ -412,6 +461,37 @@ function quanSatTrang() {
         window.__dispatchZaloMessage({ ...info, isLiveEvent: isLive, isOld: !isLive });
     }
 
+    // Tin bị thu hồi → node đánh dấu bản đã lưu (src/thuhoi.js). Mỗi khung tin chỉ báo một lần.
+    const daBaoThuHoi = new Set();
+    function baoThuHoi(ev) {
+        if (ev.msgId) {
+            if (daBaoThuHoi.has(ev.msgId)) return;
+            daBaoThuHoi.add(ev.msgId);
+            if (daBaoThuHoi.size > 2000) daBaoThuHoi.delete(daBaoThuHoi.values().next().value);
+        }
+        try { window.__dispatchZaloThuHoi?.(ev); } catch (e) { /* bản node cũ chưa có hàm này */ }
+    }
+
+    // Khung tin (trong khung chat đang mở) hiện "Tin nhắn đã được thu hồi"? Tin của mình thì bỏ.
+    function xetKhungThuHoi(khung, live) {
+        if (!khung || !khung.id || !khung.id.startsWith('bb_msg_id_')) return false;
+        const item = khung.closest(SEL.tinNhan);
+        if (item && (item.matches('.me') || item.querySelector(SEL.laToi))) return false;
+        if (!THU_HOI.test(layChu(khung).replace(/\n/g, ' ').trim())) return false;
+        const title = getChatTitle();
+        if (!laChatRieng(title)) baoThuHoi({ kind: 'chat', chat: title, msgId: khung.id, live });
+        return true;
+    }
+
+    // Đọc bù (src/docbu.js): mọi tin đang hiện trong khung chat đang mở, kể cả tin cũ
+    window.__zaloBotDocKhungChat = () => [...document.querySelectorAll(SEL.tinNhan)]
+        .map(el => {
+            const info = describeChatNode(el);
+            info.thuHoi = THU_HOI.test(String(info.content || '').replace(/\n/g, ' ').trim());
+            return info;
+        })
+        .filter(x => x.content && x.msgId);
+
     // Thanh bên là danh sách React ảo: tin mới đến thì CHỮ trong dòng có sẵn đổi, không có phần tử mới
     // → so nội dung xem trước của từng đoạn chat với lần quét trước.
     function quetThanhBen() {
@@ -423,9 +503,22 @@ function quanSatTrang() {
             if (h.rieng) tenChatRieng = h.ten;
             nhomTheoTen.set(h.ten, h.laNhom);
             const kyHieu = `${h.nguoi}|${h.noiDung}`;
-            if (xemTruocCu.get(h.ten) === kyHieu) return;
+            const kyHieuTruoc = xemTruocCu.get(h.ten);
+            if (kyHieuTruoc === kyHieu) return;
             xemTruocCu.set(h.ten, kyHieu);
             doi = true;
+            if (THU_HOI.test(h.noiDung)) {                             // thu hồi tin: không phải tin mới
+                // Dòng xem trước vừa đổi từ một tin thật sang "đã thu hồi" → chính tin đó bị thu hồi. Chưa thấy dòng
+                // trước đó (dòng mới cuộn tới, mới tải trang) thì không biết tin nào → bỏ. Tin của mình thì thôi.
+                const cuoi = tinCuoi.get(h.ten);
+                if (isReady && kyHieuTruoc !== undefined && cuoi && !h.laToi && !h.rieng) {
+                    baoThuHoi({ kind: 'conv', chat: h.ten, nguoi: h.laNhom ? cuoi.nguoi : h.ten, xemTruoc: cuoi.chu, live: true });
+                }
+                return;
+            }
+            const cu = tinCuoi.get(h.ten);
+            tinCuoi.set(h.ten, { nguoi: h.nguoi, chu: h.noiDung, luc: Date.now() });
+            if (chiSuaChu(cu, h)) return;                              // cùng một tin, Zalo chỉ sửa chữ
             // Đoạn chat đang mở thì khung chat báo tin đầy đủ hơn — thanh bên chỉ đưa vào cache
             const live = isReady && h.vuaGui && h.ten !== dangMo;
             dispatch({
@@ -436,6 +529,7 @@ function quanSatTrang() {
                 isGroup: h.laNhom,
                 groupName: h.ten,
                 isSelf: h.laToi,
+                kenhCuaToi: !!h.rieng,
                 file: h.file
             }, live);
         });
@@ -475,12 +569,16 @@ function quanSatTrang() {
         }
 
         const items = new Set();
+        const khungDoi = new Set();   // khung tin có sẵn đổi chữ tại chỗ (vd thành "Tin nhắn đã được thu hồi")
         for (const mutation of mutations) {
             mutation.addedNodes.forEach(node => {
                 if (node.nodeType !== 1 || !node.matches) return;
                 if (node.matches(SEL.tinNhan)) items.add(node);
                 else node.querySelectorAll(SEL.tinNhan).forEach(n => items.add(n));
             });
+            const goc = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
+            const khung = goc?.closest?.(SEL.khungTin);
+            if (khung) khungDoi.add(khung);
         }
 
         // 1. Tin nhắn trong khung chat (tin cũ / lịch sử vẫn được đưa vào cache)
@@ -490,11 +588,17 @@ function quanSatTrang() {
             const chenTren = isHistoryRender ? null : tinChenPhiaTren(items);
             items.forEach(item => {
                 if (!item.isConnected) return;
+                const khung = item.querySelector(SEL.khungTin);
+                if (khung) khungDoi.delete(khung);
+                // Tin hiện ra đã ở dạng "đã thu hồi" (Zalo vẽ lại, hoặc lịch sử khi mở chat) → đánh dấu, không phải tin mới
+                if (xetKhungThuHoi(khung, !isHistoryRender)) return;
                 const info = describeChatNode(item);
                 const guiDaLau = info.guiLuc > 0 && Date.now() - info.guiLuc > TIN_MOI_MS;
                 dispatch(info, !isHistoryRender && !chenTren.has(item) && !laTinCu(item) && !guiDaLau);
             });
         }
+        // Khung tin có sẵn vừa đổi chữ tại chỗ
+        khungDoi.forEach(khung => { if (khung.isConnected) xetKhungThuHoi(khung, isReady && Date.now() >= settleUntil); });
 
         // 2. Thanh bên: gom các thay đổi rồi quét một lần
         if (!henQuet) {
@@ -512,3 +616,6 @@ function quanSatTrang() {
     });
     window.__zaloBotObserver = observer;
 }
+
+// Cho test: rút ngắn thời gian chống trùng dòng "Hình ảnh" ở thanh bên
+export const _noiBo = { datChongTrungAnh(ms) { seenTtlAnhMs = ms; } };

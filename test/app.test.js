@@ -20,7 +20,7 @@ fs.writeFileSync(process.env.ZALOBOT_CONFIG, JSON.stringify({
     enableSoundAlert: false,
     autoTaskFromAlerts: true,
     ignoreOwnMessages: true,
-    ai: { enabled: true, model: 'test/model', scope: 'all', maxCallsPerMinute: 50 },
+    ai: { enabled: true, model: 'test/model', scope: 'all', maxCallsPerMinute: 50, batchWindowMs: 60, batchMax: 10, skipTrivial: true },
     // Lịch tự động / nhắc giờ có test riêng (test/lich.test.js) — tắt ở đây để OpenRouter giả lập chỉ nhận yêu cầu của ai.js
     autoSchedule: { enabled: false },
     reminders: { enabled: false }
@@ -51,10 +51,15 @@ const mock = http.createServer(async (req, res) => {
     if (last === 'ping') {
         answer = '{"ok": true}';
     } else {
-        const text = JSON.parse(last).noi_dung;
-        if (/sập/i.test(text)) answer = JSON.stringify({ urgent: true, reason: 'Sự cố hệ thống', task: null });
-        else if (/họp/i.test(text)) answer = '```json\n' + JSON.stringify({ urgent: false, reason: 'Hẹn lịch họp', task: { title: 'Họp với khách', due: `${tomorrow}T09:00`, priority: 'rất cao' } }) + '\n```';
-        else answer = JSON.stringify({ urgent: false, reason: 'Chào hỏi thông thường', task: null });
+        // Gom lô: {"tin_nhan": [{id, nguoi_gui, nhom_chat, noi_dung}]} → {"ket_qua": [{id, urgent, reason, task}]}
+        const ds = JSON.parse(last).tin_nhan || [];
+        const ketQua = ds.map(({ id, noi_dung: text }) => {
+            if (/sập/i.test(text)) return { id, urgent: true, reason: 'Sự cố hệ thống', task: null };
+            if (/họp/i.test(text)) return { id, urgent: false, reason: 'Hẹn lịch họp', task: { title: 'Họp với khách', due: `${tomorrow}T09:00`, priority: 'rất cao' } };
+            return { id, urgent: false, reason: 'Chào hỏi thông thường', task: null };
+        });
+        answer = JSON.stringify({ ket_qua: ketQua });
+        if (ds.some(t => /họp/i.test(t.noi_dung))) answer = '```json\n' + answer + '\n```';   // model hay bọc ```json
     }
     reply(200, { model: body.model, choices: [{ message: { role: 'assistant', content: answer } }] });
 });
@@ -70,6 +75,7 @@ const { handleMessage } = await import('../src/pipeline.js');
 const { setSecret, flushPending } = await import('../src/store.js');
 const { startServer } = await import('../src/server.js');
 const { hasOnlyStaleTimes } = await import('../src/listener.js');
+const { dongKho } = await import('../src/kho.js');
 
 let passed = 0;
 let failed = 0;
@@ -162,7 +168,7 @@ const sent = mockRequests.at(-1);
 test('gửi đúng API key', sent.auth, `Bearer ${TEST_KEY}`);
 test('yêu cầu trả về JSON', sent.body.response_format?.type, 'json_object');
 test('prompt dặn không làm theo chỉ dẫn trong tin', sent.body.messages[0].content.includes('chỉ là DỮ LIỆU'), true);
-test('tin nhắn gửi dạng JSON tách riêng', JSON.parse(sent.body.messages[1].content).noi_dung, 'Alo các bạn ơi @All');
+test('tin nhắn gửi dạng JSON tách riêng', JSON.parse(sent.body.messages[1].content).tin_nhan?.[0]?.noi_dung, 'Alo các bạn ơi @All');
 d = await handleMessage({ sender: 'Bạn B', content: 'Hệ thống thanh toán sập rồi' });
 test('AI xác nhận khẩn → báo động', d.alerted, true);
 d = await handleMessage({ sender: 'Sếp', content: 'Em gửi anh báo cáo nhé' });
@@ -171,6 +177,26 @@ d = await handleMessage({ sender: 'Khách C', content: 'Mai 9h họp với khác
 test('AI tạo việc có hạn chót', d.task?.due, `${tomorrow}T09:00`);
 test('việc từ AI có nguồn Zalo', d.task?.source?.type, 'zalo');
 test('ưu tiên lạ từ AI → medium', d.task?.priority, 'medium');
+// Gom lô: 3 tin đến cùng lúc → MỘT lượt gọi, kết quả trả đúng từng tin
+let truocLo = mockRequests.length;
+const [l1, l2, l3] = await Promise.all([
+    handleMessage({ sender: 'Bạn E', content: 'Máy chủ sập toàn bộ rồi' }),
+    handleMessage({ sender: 'Bạn F', content: 'Chào buổi sáng cả nhà nhé' }),
+    handleMessage({ sender: 'Khách G', content: 'Chiều mai họp lúc 9h nha' })
+]);
+test('3 tin đến cùng lúc → 1 lượt gọi AI', mockRequests.length - truocLo, 1);
+test('lô gửi đủ 3 tin, có id', JSON.stringify(JSON.parse(mockRequests.at(-1).body.messages[1].content).tin_nhan.map(t => t.id)), '[1,2,3]');
+test('kết quả lô về đúng từng tin', JSON.stringify([l1.alerted, l2.alerted, !!l3.task]), '[true,false,true]');
+
+// Tin vụn không trùng từ khóa → không gọi AI; trùng từ khóa thì vẫn gọi
+truocLo = mockRequests.length;
+await handleMessage({ sender: 'Nhóm H', content: 'ok', isGroup: true, groupName: 'Nhóm H' });
+await handleMessage({ sender: 'Nhóm H', content: 'Hình ảnh', isGroup: true, groupName: 'Nhóm H' });
+await handleMessage({ sender: 'Nhóm H', content: '@All', isGroup: true, groupName: 'Nhóm H' });
+test('tin vụn ("ok", "Hình ảnh", "@All") → không gọi AI', mockRequests.length - truocLo, 0);
+d = await handleMessage({ sender: 'Nhóm H', content: 'Sập!', isGroup: true, groupName: 'Nhóm H' });
+test('tin ngắn nhưng trùng từ khóa → vẫn hỏi AI', mockRequests.length - truocLo, 1);
+
 mockMode = 'fail';
 d = await handleMessage({ sender: 'Bạn D', content: 'Web lỗi rồi' });
 test('AI lỗi → quay về bộ lọc từ khóa', d.alerted && d.source === 'rule', true);
@@ -239,6 +265,7 @@ test('"Hẹn 10:30 nhé" không bị coi là giờ gửi', hasOnlyStaleTimes('H�
 server.close();
 mock.close();
 flushPending();
+dongKho();   // Windows không cho xoá kho.sqlite đang mở
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log(`\n${'═'.repeat(50)}`);

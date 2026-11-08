@@ -13,6 +13,8 @@ if (!fs.existsSync(logsDir)) {
 
 const appLogPath = path.join(logsDir, 'app.log');
 const alertsLogPath = path.join(logsDir, 'alerts.log');
+// Cho kho.js (nạp tin cũ từ log) và việc xoá dữ liệu của đoạn chat cấm đọc
+export const LOG_FILES = { app: appLogPath, alerts: alertsLogPath };
 
 // FIX: Dùng giờ máy (giờ Việt Nam). toISOString() trả giờ UTC → log lệch 7 tiếng
 //      (VD: alerts.log ghi 14:34 trong khi tin nhắn gửi lúc 21:37)

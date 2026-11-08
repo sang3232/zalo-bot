@@ -56,7 +56,34 @@
     "enabled": true,
     "model": "z-ai/glm-5.3-flash",
     "scope": "all",
-    "maxCallsPerMinute": 20
+    "maxCallsPerMinute": 20,
+    "batchWindowMs": 3000,
+    "batchMax": 10,
+    "skipTrivial": true,
+    "contextMessages": 6,
+    "contextMinutes": 30,
+    "uuTienRe": true,
+    "khongLuuDuLieu": true
+  },
+  "taskDetails": {
+    "enabled": true,
+    "quietSeconds": 45,
+    "maxWaitSeconds": 180,
+    "windowMinutes": 120,
+    "maxMessages": 30,
+    "maxDocChars": 12000,
+    "maxPerHour": 40,
+    "mergeDuplicates": true,
+    "mergeMinConfidence": 0.8
+  },
+  "chatMemory": {
+    "enabled": true,
+    "minMessages": 10,
+    "quietSeconds": 90,
+    "idleMinutes": 30,
+    "maxMessages": 60,
+    "maxPerHour": 30,
+    "maxChats": 100
   },
   "autoSchedule": {
     "enabled": true,
@@ -87,6 +114,53 @@
     ],
     "allDayEveningBefore": "20:00",
     "allDayAt": "07:00",
+    "yuyuko": true
+  },
+  "kho": {
+    "giuNgay": 365
+  },
+  "camDoc": [],
+  "troLy": {
+    "enabled": true,
+    "model": "z-ai/glm-5.3-flash",
+    "maxBuoc": 8,
+    "maxChiPhiMoiCau": 0.02,
+    "thoiGianToiDaGiay": 120
+  },
+  "khoFile": {
+    "enabled": true,
+    "docAnhBangGLM": true,
+    "maxPerHour": 30,
+    "maxMB": 20
+  },
+  "banTin": {
+    "enabled": true,
+    "sang": "07:00",
+    "toi": "21:30"
+  },
+  "canPhanHoi": {
+    "enabled": true,
+    "gioCho": 3,
+    "tenCuaToi": []
+  },
+  "theoDoi": [],
+  "anDaXem": {
+    "enabled": true,
+    "anSoanTin": true,
+    "tuMoChat": false,
+    "docBu": true,
+    "maxMoiGio": 20,
+    "khongTuMo": [],
+    "docBuGioiHan": {
+      "soNgay": 0,
+      "soChat": 0,
+      "soTinMoiChat": 0,
+      "anhMoiChat": 0,
+      "fileMoiChat": 0
+    }
+  },
+  "canhBaoLuaDao": {
+    "enabled": true,
     "yuyuko": true
   }
 }

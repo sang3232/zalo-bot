@@ -18,7 +18,8 @@ const realConfig = JSON.parse(fs.readFileSync(new URL('../config/config.example.
 fs.writeFileSync(process.env.ZALOBOT_CONFIG, JSON.stringify({
     ...realConfig,
     autoSchedule: { ...(realConfig.autoSchedule || {}), enabled: true, model: 'z-ai/glm-5.3-flash', minConfidence: 0.6, scheduleFromText: true, conversationQuietSeconds: 1 },
-    reminders: { enabled: false }
+    reminders: { enabled: false },
+    khoFile: { enabled: false }   // kho file có test riêng (test/khofile.test.js) — tắt để OpenRouter giả lập chỉ nhận yêu cầu lịch
 }, null, 2));
 
 const pad = n => String(n).padStart(2, '0');
@@ -70,7 +71,7 @@ await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
 process.env.OPENROUTER_BASE_URL = `http://127.0.0.1:${mock.address().port}`;
 
 // Import sau khi đặt biến môi trường (module đọc biến môi trường lúc nạp)
-const { chuanHoa, moTaDue, khoaTrung, parseNgay, giongViec } = await import('../src/lich.js');
+const { chuanHoa, moTaDue, khoaTrung, parseNgay, giongViec, bangNgay } = await import('../src/lich.js');
 const { tinhMocNhac, layNhacDenHan, loiNhac } = await import('../src/reminders.js');
 const { xuLyFile, ghiNhanTin, cauHinhLich, _noiBo } = await import('../src/autoplan.js');
 const { createTask, listTasks, updateTask } = await import('../src/tasks.js');
@@ -110,6 +111,10 @@ test('việc cả ngày hôm nay vẫn nhận', !!chuanHoa(ev({ tieu_de: 'x', ng
 test('parseNgay 16.10.2026', parseNgay('16.10.2026'), [2026, 10, 16]);
 test('mô tả mốc có giờ', moTaDue('2026-10-25T08:30'), '08:30 Chủ nhật 25/10/2026');
 test('mô tả mốc cả ngày', moTaDue('2026-10-24'), 'cả ngày Thứ Bảy 24/10/2026');
+// GLM tự đếm thì hiểu "Thứ 5" là thứ Sáu (đo 22/10) → bảng tra sẵn: Thứ 5 = Thứ Năm, CN = Chủ nhật
+test('bảng ngày: "Thứ N" khớp tên thứ, đánh dấu hôm nay / mai', bangNgay(new Date(2026, 9, 22, 21, 30), 4).split('\n'), [
+    'Thứ 5 = Thứ Năm 22/10/2026 (hôm nay)', 'Thứ 6 = Thứ Sáu 23/10/2026 (mai)', 'Thứ 7 = Thứ Bảy 24/10/2026', 'CN = Chủ nhật 25/10/2026'
+]);
 test('khoá trùng bỏ dấu, hoa thường, dấu câu', khoaTrung('Họp  phụ-huynh!', '2026-10-25T08:00'), khoaTrung('hop phu huynh', '2026-10-25T08:00'));
 const v = (title, due = '2026-10-24T14:00') => ({ title, due });
 test('trùng: cùng giờ, tên gần giống (ảnh đọc 2 lần — đo thật 20/10)', giongViec(v('Học bù Vật lý lớp 12A'), v('Học bù Vật lý (phòng 108)')), true);
@@ -290,5 +295,6 @@ test('việc đã xong → không có mốc nhắc đến hạn', layNhacDenHan(
 
 mock.close();
 console.log(`\n📊 ${passed} PASS / ${failed} FAIL`);
+(await import('../src/kho.js')).dongKho();   // Windows không cho xoá kho.sqlite đang mở
 fs.rmSync(tmp, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

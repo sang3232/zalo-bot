@@ -67,6 +67,23 @@ export async function docFile(filePath, { maxMB = 20, ocrLang = 'en' } = {}) {
     }
 }
 
+/**
+ * PDF quét: ảnh nhúng của các trang không có lớp chữ (tối đa `toiDa` ảnh) lưu ở thư mục tạm — để GLM đọc khi OCR
+ * không chạy. Gọi `don()` khi xong.
+ * @returns {Promise<{ anh: string[], don: () => void }>}
+ */
+export async function anhTrangQuet(filePath, toiDa = 3) {
+    const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-anh-'));
+    const don = () => fs.rmSync(imgDir, { recursive: true, force: true });
+    try {
+        const r = await chayPython(filePath, imgDir);
+        return { anh: (r.images || []).slice(0, toiDa), don };
+    } catch (e) {
+        don();
+        throw e;
+    }
+}
+
 function chayPython(file, imgDir) {
     return new Promise((resolve, reject) => {
         execFile(process.env.PYTHON || 'python', [PY_HELPER, file, imgDir], {

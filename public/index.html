@@ -21,6 +21,11 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>Tổng quan</span>
       </button>
+      <button class="nav-item" type="button" data-view="agent">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5l1.8 4.7 4.7 1.8-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.8z"/><path d="M18.5 14.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>
+        <span>Trợ lý</span>
+        <span class="badge tone-warn" id="agentCount" hidden title="Đề xuất chờ bạn duyệt"></span>
+      </button>
       <button class="nav-item" type="button" data-view="calendar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M16 2.5v4M8 2.5v4M3 10h18"/></svg>
         <span>Lịch</span>
@@ -29,6 +34,21 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg>
         <span>Công việc</span>
         <span class="badge tone-primary" id="taskCount" hidden></span>
+      </button>
+      <button class="nav-item" type="button" data-view="docs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2.5H6.5A2 2 0 0 0 4.5 4.5v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5M8.5 13h7M8.5 17h7"/></svg>
+        <span>Tài liệu</span>
+        <span class="badge" id="docCount" hidden></span>
+      </button>
+      <button class="nav-item" type="button" data-view="files">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>Kho file</span>
+        <span class="badge" id="fileCount" hidden></span>
+      </button>
+      <button class="nav-item" type="button" data-view="memory">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-12.4 7.6L3 21l1.4-5.1A8.5 8.5 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 14h4.5"/></svg>
+        <span>Ghi nhớ</span>
+        <span class="badge" id="memoryCount" hidden></span>
       </button>
       <button class="nav-item" type="button" data-view="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
@@ -59,6 +79,11 @@
         <div class="stat is-danger"><span class="stat-label">Việc quá hạn</span><strong id="statOverdue">0</strong></div>
       </div>
 
+      <div class="card attention-card" id="attentionCard" hidden>
+        <div class="card-head"><h2>Cần bạn phản hồi</h2><span class="muted small">Câu hỏi trong chat riêng / tin nhắc tên bạn mà bạn chưa trả lời</span></div>
+        <ul class="feed" id="attentionList"></ul>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <div class="card-head"><h2>Cảnh báo gần đây</h2></div>
@@ -79,6 +104,65 @@
           <button class="btn btn-primary" type="submit">Phân tích</button>
         </form>
         <div class="result" id="testResult" hidden></div>
+      </div>
+    </section>
+
+    <!-- ================= TRỢ LÝ ================= -->
+    <section class="view" id="view-agent" aria-labelledby="h-agent">
+      <header class="view-head">
+        <div><h1 id="h-agent">Trợ lý</h1><p class="muted">Hỏi bằng lời — trợ lý tự tra tin nhắn, việc, lịch, tài liệu và trả lời kèm nguồn. Mọi thay đổi chỉ là <strong>đề xuất</strong>, bạn duyệt mới làm.</p></div>
+        <div class="segmented" id="agentTabs">
+          <button type="button" data-tab="chat" class="is-active">Hỏi đáp</button>
+          <button type="button" data-tab="search">Tra cứu tin</button>
+        </div>
+      </header>
+
+      <div class="card pending-card" id="agentPending" hidden>
+        <div class="card-head"><h2>Chờ bạn duyệt</h2><span class="muted small">Trợ lý đề xuất, chưa làm gì cho tới khi bạn bấm Duyệt</span></div>
+        <ul class="action-list" id="agentPendingList"></ul>
+      </div>
+
+      <div class="agent-layout" id="agentChatPane">
+        <aside class="card agent-sessions">
+          <div class="card-head"><h2>Cuộc trò chuyện</h2></div>
+          <div class="agent-session-actions">
+            <button class="btn btn-sm btn-primary" type="button" id="agentNew">＋ Cuộc mới</button>
+            <button class="btn btn-sm" type="button" id="agentDigest" title="Soạn bản tin từ lần bản tin trước tới giờ: tin đáng chú ý, việc tới hạn, file mới, tin cần phản hồi">📰 Bản tin ngay</button>
+          </div>
+          <ul class="session-list" id="agentSessions"></ul>
+        </aside>
+        <div class="card agent-chat">
+          <div class="agent-log" id="agentLog" aria-live="polite"></div>
+          <div class="agent-suggest" id="agentSuggest"></div>
+          <form class="agent-compose" id="agentForm" autocomplete="off">
+            <textarea name="q" rows="2" maxlength="2000" placeholder="Hỏi gì đó… VD: Tuần này lớp 10A1 dặn gì? · Việc nào sắp tới hạn?" aria-label="Câu hỏi cho trợ lý"></textarea>
+            <button class="btn btn-primary" type="submit" id="agentSend" aria-label="Gửi câu hỏi">Gửi <span aria-hidden="true">➤</span></button>
+          </form>
+          <p class="muted small agent-info" id="agentInfo"></p>
+        </div>
+      </div>
+
+      <div class="stack" id="agentSearchPane" hidden>
+        <form class="card msg-search" id="msgSearchForm" autocomplete="off">
+          <div class="row">
+            <label>Đoạn chat<input name="chat" list="chatList" maxlength="200" placeholder="Tên nhóm / người (không dấu được)"></label>
+            <label>Người gửi<input name="nguoi" maxlength="200" placeholder="Trong nhóm; &quot;Tôi&quot; là bạn"></label>
+            <label>Từ khoá<input name="q" maxlength="200" placeholder="VD: hoa don"></label>
+          </div>
+          <div class="row">
+            <label>Từ ngày<input type="date" name="tu"></label>
+            <label>Đến ngày<input type="date" name="den"></label>
+            <label>Thứ tự
+              <select name="order"><option value="new">Mới nhất trước</option><option value="old">Cũ nhất trước</option></select>
+            </label>
+            <label class="check"><input type="checkbox" name="khan"> Chỉ tin khẩn</label>
+            <button class="btn btn-primary" type="submit">Tìm</button>
+          </div>
+        </form>
+        <div class="card">
+          <div class="card-head"><h2>Kết quả</h2><span class="muted small" id="msgSearchInfo">Chọn bộ lọc rồi bấm Tìm</span></div>
+          <ul class="feed tall" id="msgSearchList"></ul>
+        </div>
       </div>
     </section>
 
@@ -167,6 +251,90 @@
       <ul class="task-list" id="taskList"></ul>
     </section>
 
+    <!-- ================= TÀI LIỆU ================= -->
+    <section class="view" id="view-docs" aria-labelledby="h-docs">
+      <header class="view-head">
+        <div><h1 id="h-docs">Tài liệu cho AI</h1><p class="muted">Thời khoá biểu, danh sách lớp, quy định, ghi chú về các nhóm chat… AI đọc các tài liệu này khi soạn chi tiết công việc và (nếu bạn chọn) khi xét tin khẩn.</p></div>
+      </header>
+
+      <form class="card stack" id="docForm" autocomplete="off">
+        <div class="card-head"><h2 id="docFormTitle">Thêm tài liệu</h2><span class="muted small" id="docFormHint">Dán chữ vào ô, hoặc dán / thả file để bot tự trích chữ</span></div>
+        <label>Tên tài liệu<input name="ten" maxlength="120" placeholder="VD: Thời khoá biểu lớp 10A1, học kỳ 1"></label>
+        <label>Nội dung<textarea name="noiDung" rows="10" maxlength="60000" spellcheck="false" placeholder="VD:&#10;Thứ 2 | Tiết 1 07:00 Chào cờ | Tiết 2 07:50 Toán (P.204) | …&#10;Nhóm &quot;Hội chơi game&quot; hay nói đùa &quot;cứu&quot;, &quot;khẩn cấp&quot; — không phải việc thật."></textarea></label>
+        <div class="drop-zone" id="docDrop">
+          <p class="drop-hint"><strong>Hoặc thêm file:</strong> bấm <kbd>Ctrl</kbd>+<kbd>V</kbd> để dán ảnh chụp màn hình / file đã copy, kéo thả file vào trang này, hoặc
+            <button class="btn btn-sm" type="button" id="docPick">Chọn file…</button></p>
+          <p class="muted small">.txt .csv .pdf .docx .xlsx .pptx, ảnh .png .jpg .webp — tối đa 15 MB mỗi file. Mỗi file thành một tài liệu.</p>
+          <input type="file" name="file" multiple hidden accept=".txt,.csv,.md,.json,.pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,.bmp">
+          <ul class="file-chips" id="docFiles" hidden></ul>
+        </div>
+        <div class="stack">
+          <label class="switch"><input type="checkbox" name="congViec" checked><span>Dùng khi soạn chi tiết công việc / lịch</span></label>
+          <label class="switch"><input type="checkbox" name="khanCap"><span>Dùng khi xét tin khẩn cấp <small class="muted">(gửi kèm mọi lượt xét tin — nên ngắn, VD ghi chú nhóm nào hay đùa)</small></span></label>
+        </div>
+        <p class="muted small">Nội dung tài liệu được gửi tới OpenRouter cùng tin nhắn khi AI làm việc. Ảnh tải lên được AI chép thành chữ — kiểm lại và sửa nếu chép sai.</p>
+        <div class="row end">
+          <button class="btn" type="button" id="docCancel" hidden>Huỷ sửa</button>
+          <button class="btn btn-primary" type="submit" id="docSubmit">Lưu tài liệu</button>
+        </div>
+      </form>
+
+      <ul class="doc-list" id="docList"></ul>
+    </section>
+
+    <!-- ================= KHO FILE ================= -->
+    <section class="view" id="view-files" aria-labelledby="h-files">
+      <header class="view-head">
+        <div><h1 id="h-files">Kho file</h1><p class="muted">File bot đã lưu: tải từ Zalo, ảnh trong tin, file bạn thả vào <code>data/hop_file</code>, file tài liệu. Bot tự trích chữ, tóm tắt, gắn nhãn để bạn và trợ lý tìm lại. Bot không mở file bằng ứng dụng, không xoá file.</p></div>
+        <div class="toolbar">
+          <button class="btn" type="button" id="filesSort" title="Bot đề xuất chuyển file chưa xếp vào thư mục theo chủ đề / đoạn chat, đổi sang tên gợi ý; file trùng nội dung vào _trung_lap — bạn xem trước, tích chọn rồi duyệt">Đề xuất sắp xếp</button>
+          <button class="btn" type="button" id="filesRescan">Quét lại</button>
+        </div>
+      </header>
+      <ul class="action-list" id="filePending" hidden></ul>
+      <form class="card" id="fileSearch" autocomplete="off">
+        <div class="row">
+          <label>Tìm<input type="search" name="q" maxlength="200" placeholder="Tên, nội dung, nhãn… (không dấu được)"></label>
+          <label>Đoạn chat<input name="chat" list="chatList" maxlength="200" placeholder="Tất cả"></label>
+          <label>Nguồn
+            <select name="nguon">
+              <option value="">Tất cả</option>
+              <option value="zalo">Tải từ Zalo</option>
+              <option value="anh_zalo">Ảnh trong tin</option>
+              <option value="tha_tay">Thả vào hộp file</option>
+              <option value="tai_lieu">Tài liệu</option>
+              <option value="quet">Có sẵn</option>
+            </select>
+          </label>
+          <label>Trạng thái
+            <select name="tt">
+              <option value="">Tất cả</option>
+              <option value="xong">Đã đọc</option>
+              <option value="cho">Đang chờ đọc</option>
+              <option value="cho_ai">Chờ lượt AI</option>
+              <option value="khong_chu">Không có chữ</option>
+              <option value="bo_qua">Không đọc</option>
+              <option value="loi">Đọc lỗi</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted small"><span id="fileStats"></span> <span id="fileInfo"></span></p>
+      </form>
+      <ul class="doc-list" id="fileList"></ul>
+    </section>
+
+    <!-- ================= GHI NHỚ ĐOẠN CHAT ================= -->
+    <section class="view" id="view-memory" aria-labelledby="h-memory">
+      <header class="view-head">
+        <div><h1 id="h-memory">Ghi nhớ đoạn chat</h1><p class="muted">AI tự tóm tắt mỗi đoạn chat sau khoảng 10 tin mới: nhóm gì, ai là ai, việc đang mở, lưu ý khi xét tin khẩn. Bot dùng ghi nhớ này để hiểu ngữ cảnh, soạn việc và phát hiện việc trùng.</p></div>
+      </header>
+      <ul class="doc-list" id="memoryList"></ul>
+      <div class="card" id="memoryNewCard" hidden>
+        <div class="card-head"><h2>Đoạn chat chưa có ghi nhớ</h2><span class="muted small">Có tin trong 3 ngày qua — bấm để AI tóm tắt ngay</span></div>
+        <ul class="task-list compact" id="memoryNewList"></ul>
+      </div>
+    </section>
+
     <!-- ================= CÀI ĐẶT ================= -->
     <section class="view" id="view-settings" aria-labelledby="h-settings">
       <header class="view-head">
@@ -198,7 +366,13 @@
               </select>
             </label>
             <label>Tối đa lượt gọi / phút<input type="number" name="aiMax" min="1" max="120"></label>
+            <label>Số tin trước đó gửi kèm (ngữ cảnh)<input type="number" name="aiContext" min="0" max="20"></label>
           </div>
+          <label class="switch"><input type="checkbox" name="aiUuTienRe"><span>Chọn nhà cung cấp rẻ nhất trên OpenRouter</span></label>
+          <label class="switch"><input type="checkbox" name="aiKhongLuu"><span>Chỉ dùng nhà cung cấp không lưu dữ liệu (ZDR) — luôn kèm "không dùng dữ liệu để huấn luyện"</span></label>
+          <label class="switch"><input type="checkbox" name="taskDetails"><span>Tự soạn chi tiết cho công việc tạo từ Zalo (việc cần làm, nguồn, thông tin từ tài liệu)</span></label>
+          <label class="switch"><input type="checkbox" name="mergeDuplicates"><span>Gộp việc trùng, nối việc liên quan (xét lúc soạn chi tiết)</span></label>
+          <label class="switch"><input type="checkbox" name="chatMemory"><span>Tự tóm tắt ghi nhớ từng đoạn chat</span></label>
           <datalist id="modelList">
             <option value="z-ai/glm-5.3-flash"></option>
             <option value="anthropic/claude-haiku-5.5"></option>
@@ -207,7 +381,7 @@
             <option value="qwen/qwen3.7-flash"></option>
             <option value="openrouter/free"></option>
           </datalist>
-          <p class="muted small">Người gửi VIP luôn được báo động. Tin trùng từ khóa do AI xác nhận lại (giảm báo nhầm). Khi AI lỗi hoặc hết lượt, bot tự dùng bộ lọc từ khóa.</p>
+          <p class="muted small">Người gửi VIP luôn được báo động. Tin trùng từ khóa do AI xác nhận lại, có xem các tin ngay trước đó trong cùng đoạn chat (giảm báo nhầm khi đang đùa / chơi game). Khi AI lỗi hoặc hết lượt, bot tự dùng bộ lọc từ khóa.</p>
         </div>
 
         <div class="card">
@@ -222,6 +396,7 @@
           <label class="switch"><input type="checkbox" name="enableSoundAlert"><span>Kêu còi trên máy tính khi có cảnh báo</span></label>
           <label class="switch"><input type="checkbox" name="autoTaskFromAlerts"><span>Tự tạo công việc cho mỗi cảnh báo</span></label>
           <label class="switch"><input type="checkbox" name="ignoreOwnMessages"><span>Bỏ qua tin do chính tôi gửi</span></label>
+          <label class="switch"><input type="checkbox" name="canhBaoLuaDao"><span>Cảnh báo tin nghi lừa đảo: đòi chuyển tiền / số tài khoản, mã OTP, link lạ, thẻ chia tiền, thông báo "nhóm đã giải tán" giả</span></label>
         </div>
 
         <div class="card">
@@ -238,11 +413,104 @@
           </div>
         </div>
 
+        <div class="card">
+          <h2>Trợ lý &amp; kho tin nhắn</h2>
+          <label class="switch"><input type="checkbox" name="troLyEnabled"><span>Bật trợ lý (trang Trợ lý)</span></label>
+          <div class="row">
+            <label>Model của trợ lý<input name="troLyModel" list="modelList" maxlength="120" spellcheck="false"></label>
+            <label>Lượt tra tối đa mỗi câu<input type="number" name="troLyMaxBuoc" min="2" max="20"></label>
+            <label>Chi phí tối đa mỗi câu (USD)<input type="number" name="troLyMaxChiPhi" min="0.001" max="0.5" step="0.001"></label>
+            <label>Giữ tin trong kho (ngày, 0 = giữ mãi)<input type="number" name="khoGiuNgay" min="0" max="3650"></label>
+          </div>
+          <p class="muted small">Model cần hỗ trợ gọi lệnh (tools). Mỗi câu hỏi thường tốn 3–6 lượt gọi (khoảng 0,002–0,005 USD với GLM 5.3 Flash); chạm giới hạn thì trợ lý trả lời bằng phần đã tra được. Kho tin nằm ở <code>data/kho.sqlite</code> trên máy này.</p>
+        </div>
+
+        <div class="card">
+          <h2>Bản tin &amp; tin cần phản hồi</h2>
+          <label class="switch"><input type="checkbox" name="banTinEnabled"><span>Bản tin sáng / tối (lưu ở trang Trợ lý, báo trên giao diện + Yuyuko)</span></label>
+          <div class="row">
+            <label>Bản tin sáng lúc<input type="time" name="banTinSang"></label>
+            <label>Bản tin tối lúc<input type="time" name="banTinToi"></label>
+          </div>
+          <label class="switch"><input type="checkbox" name="canPhanHoiEnabled"><span>Nhắc tin cần phản hồi (Tổng quan + bản tin)</span></label>
+          <div class="row">
+            <label>Chưa trả lời sau (giờ)<input type="number" name="canPhanHoiGio" min="1" max="72"></label>
+            <label>Tên Zalo / biệt danh của bạn <small>(mỗi dòng một tên — tin "@tên" là nhắc bạn)</small><textarea name="tenCuaToi" rows="2" spellcheck="false"></textarea></label>
+          </div>
+          <p class="muted small">Bot chỉ thấy tin của bạn khi Zalo Web hiện nó (gửi từ điện thoại vẫn đồng bộ lên Zalo Web). Tên một chữ (VD "Nam") phải có "@" mới tính là nhắc bạn.</p>
+        </div>
+
+        <div class="card" id="seenCard">
+          <div class="card-head"><h2>Ẩn "Đã xem" &amp; tự mở chat</h2><span class="badge" id="seenBadge" hidden></span></div>
+          <label class="switch"><input type="checkbox" name="anDaXem"><span>Không báo "Đã xem" khi đọc tin trong cửa sổ Zalo của bot</span></label>
+          <label class="switch"><input type="checkbox" name="anSoanTin"><span>Không hiện "đang soạn tin…" khi bạn gõ trong cửa sổ bot</span></label>
+          <label class="switch"><input type="checkbox" name="tuMoChat"><span>Bot tự mở đoạn chat có ảnh / file mới để đọc, xong quay về My Documents</span></label>
+          <label class="switch"><input type="checkbox" name="docBu"><span>Bot chạy lại sau khi tắt → mở các đoạn chat có tin trong lúc tắt, đọc bù vào kho</span></label>
+          <div class="doc-bu-box" id="docBuBox">
+            <strong class="small">📥 Đọc bù một khoảng thời gian</strong>
+            <div class="row doc-bu-row">
+              <label>Từ<input type="datetime-local" id="docBuTu"></label>
+              <label>Đến<input type="datetime-local" id="docBuDen"></label>
+              <button class="btn btn-sm btn-primary" type="button" id="docBuNow">Đọc bù khoảng này</button>
+            </div>
+            <div class="doc-bu-nhanh" id="docBuNhanh">
+              <button class="btn btn-sm" type="button" data-doc-bu-gio="3">3 giờ qua</button>
+              <button class="btn btn-sm" type="button" data-doc-bu-gio="12">12 giờ qua</button>
+              <button class="btn btn-sm" type="button" data-doc-bu-gio="24">24 giờ qua</button>
+              <button class="btn btn-sm" type="button" data-doc-bu-gio="vang" id="docBuVang" hidden>Khoảng bot vắng gần nhất</button>
+            </div>
+            <span class="muted small" id="docBuState"></span>
+            <span class="muted small">Bot mở các đoạn chat có tin trong khoảng này, cuộn lên chép tin còn thiếu vào kho (tin đã có thì bỏ qua), không gửi "đã xem".</span>
+          </div>
+          <div class="row">
+            <label>Đọc bù tối đa (ngày)<input type="number" name="docBuSoNgay" min="0" max="365"></label>
+            <label>Số đoạn chat mỗi lần<input type="number" name="docBuSoChat" min="0" max="1000"></label>
+            <label>Số tin mỗi đoạn chat<input type="number" name="docBuSoTin" min="0" max="100000"></label>
+            <label>Tin có ảnh mỗi đoạn chat<input type="number" name="docBuAnh" min="0" max="500"></label>
+            <label>File mỗi đoạn chat<input type="number" name="docBuFile" min="0" max="200"></label>
+          </div>
+          <p class="muted small">0 = không giới hạn. Ảnh / file lấy về vẫn theo giới hạn mỗi giờ của lịch tự động và kho file (tránh tốn tiền AI bất ngờ).</p>
+          <div class="row">
+            <label>Tự mở tối đa (lần / giờ)<input type="number" name="tuMoMax" min="1" max="120"></label>
+            <label>Không tự mở các đoạn chat này <small>(mỗi dòng một tên)</small><textarea name="khongTuMo" rows="2" spellcheck="false"></textarea></label>
+          </div>
+          <p class="small" id="seenState"></p>
+          <p class="muted small">Giống tiện ích ZaDark: bot chặn yêu cầu "đã xem" mà Zalo Web gửi khi mở đoạn chat — người gửi chỉ thấy "Đã nhận". Chỉ áp dụng cho cửa sổ Zalo của bot; điện thoại và Zalo PC không đổi, bạn vẫn thấy "đã xem" của người khác. Bot chỉ tự mở chat sau khi đã chặn được "đã xem" ít nhất một lần, và tự dừng nếu không còn chặn được (Zalo đổi cách gửi). Đây là can thiệp vào Zalo Web, có thể trái điều khoản của Zalo. Bạn đang bấm trong cửa sổ bot thì bot chờ, không tự chuyển chat. Ảnh tự mở được đọc theo giới hạn ảnh mỗi giờ của lịch tự động.</p>
+        </div>
+
         <div class="save-bar">
           <span class="muted small" id="saveState"></span>
           <button class="btn btn-primary" type="submit">Lưu cài đặt</button>
         </div>
       </form>
+
+      <div class="card" id="watchCard">
+        <h2>Theo dõi chủ đề</h2>
+        <p class="muted small">Tin mới có cụm từ này (trong một đoạn chat, hoặc mọi đoạn chat) → bot báo ngay trên giao diện + Yuyuko. Không phân biệt dấu, hoa thường. Trợ lý cũng có thể đề xuất quy tắc (bạn duyệt).</p>
+        <form class="row" id="watchForm" autocomplete="off">
+          <label>Cụm từ<input name="tuKhoa" maxlength="100" placeholder="VD: điểm thi" required></label>
+          <label>Trong đoạn chat <small>(bỏ trống = mọi đoạn chat)</small><input name="doanChat" list="chatList" maxlength="200"></label>
+          <button class="btn btn-primary" type="submit">Thêm</button>
+        </form>
+        <ul class="task-list compact" id="watchList"></ul>
+      </div>
+
+      <div class="card" id="blockCard">
+        <div class="card-head"><h2>Danh sách cấm đọc</h2><span class="badge" id="blockSkipped" hidden></span></div>
+        <p class="muted small">Tin của các đoạn chat này bị bỏ qua ngay khi đến: không ghi log, không lưu lịch sử / kho, không gửi AI, không báo động, không lên lịch, trợ lý không thấy. Tên so khớp không phân biệt hoa thường, có dấu hay không.</p>
+        <form class="row" id="blockForm" autocomplete="off">
+          <input name="chat" list="chatList" maxlength="200" placeholder="Chọn từ danh sách đoạn chat hoặc gõ đúng tên nhóm / người" aria-label="Tên đoạn chat cấm đọc">
+          <button class="btn btn-primary" type="submit">Cấm đọc</button>
+        </form>
+        <ul class="task-list compact" id="blockList"></ul>
+      </div>
+
+      <div class="card">
+        <h2>Tự chạy cùng Windows</h2>
+        <label class="switch"><input type="checkbox" id="autostartToggle" disabled><span>Tự chạy bot khi đăng nhập Windows (cửa sổ thu nhỏ)</span></label>
+        <p class="muted small" id="autostartState">Đang kiểm tra…</p>
+        <p class="muted small">Bật = tạo lối tắt trong thư mục Startup của tài khoản Windows này (không cần quyền admin). Ổ chứa bot chưa cắm hoặc bot đang chạy rồi thì lối tắt tự bỏ qua.</p>
+      </div>
 
       <div class="card">
         <h2>Thông báo trên trình duyệt này</h2>
@@ -255,6 +523,12 @@
     </section>
   </main>
 </div>
+
+<aside class="drawer" id="sourceDrawer" hidden aria-labelledby="sourceTitle">
+  <div class="drawer-head"><h2 id="sourceTitle">Nguồn</h2><button class="icon-btn" type="button" id="sourceClose" aria-label="Đóng">✕</button></div>
+  <div class="drawer-body" id="sourceBody"></div>
+</aside>
+<datalist id="chatList"></datalist>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 </body>

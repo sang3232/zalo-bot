@@ -101,10 +101,14 @@ export function createTask(input, source = { type: 'manual' }) {
     if (task.status === 'done') task.completedAt = now;
     tasks.push(task);
     persist();
+    bus.emit('task-created', task);   // soanviec.js: soạn chi tiết cho việc tạo từ Zalo
     return task;
 }
 
-export function updateTask(id, patch) {
+/**
+ * @param {object} opts.boiNguoiDung - sửa từ giao diện: đã sửa tiêu đề / hạn thì AI soạn chi tiết không ghi đè nữa
+ */
+export function updateTask(id, patch, { boiNguoiDung = false } = {}) {
     const task = tasks.find(t => t.id === id);
     if (!task) throw new TaskError('Không tìm thấy công việc', 404);
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TaskError('Dữ liệu công việc không hợp lệ');
@@ -112,15 +116,71 @@ export function updateTask(id, patch) {
     const draft = { ...task };
     applyFields(draft, patch, false);
     if (draft.status !== task.status) draft.completedAt = draft.status === 'done' ? new Date().toISOString() : null;
+    if (boiNguoiDung && (draft.title !== task.title || draft.due !== task.due)) draft.daSuaTay = true;
     draft.updatedAt = new Date().toISOString();
     Object.assign(task, draft);
     persist();
     return task;
 }
 
+/**
+ * Gắn phần chi tiết AI soạn (soanviec.js). title / due chỉ đổi khi được truyền vào (đã kiểm tra quyền đổi ở soanviec.js).
+ * @param {{ chiTiet: object, title?: string, due?: string }} input
+ */
+export function ganChiTiet(id, { chiTiet, title, due }) {
+    const task = tasks.find(t => t.id === id);
+    if (!task) throw new TaskError('Không tìm thấy công việc', 404);
+    const draft = { ...task };
+    const doi = {};
+    if (title !== undefined) doi.title = title;
+    if (due !== undefined) doi.due = due;
+    applyFields(draft, doi, false);
+    draft.chiTiet = chiTiet;
+    draft.updatedAt = new Date().toISOString();
+    Object.assign(task, draft);
+    persist();
+    return task;
+}
+
+/**
+ * Gộp việc trùng (soanviec.js): giữ `giuId`, xoá `boId`, sửa các trường được truyền vào — một lần ghi.
+ * Việc khác đang nối với việc bị xoá chuyển sang nối với việc được giữ.
+ */
+export function gopViec(giuId, boId, { title, due, note, priority, chiTiet } = {}) {
+    const giu = tasks.find(t => t.id === giuId);
+    const iBo = tasks.findIndex(t => t.id === boId);
+    if (!giu || iBo === -1 || giuId === boId) throw new TaskError('Không tìm thấy công việc để gộp', 404);
+    const bo = tasks[iBo];
+    const draft = { ...giu };
+    const doi = {};
+    for (const [k, v] of Object.entries({ title, due, note, priority })) if (v !== undefined) doi[k] = v;
+    applyFields(draft, doi, false);
+    if (chiTiet) draft.chiTiet = chiTiet;
+    draft.lienQuan = [...new Set([...(giu.lienQuan || []), ...(bo.lienQuan || [])])].filter(id => id !== giuId && id !== boId);
+    draft.updatedAt = new Date().toISOString();
+    Object.assign(giu, draft);
+    tasks.splice(iBo, 1);
+    for (const t of tasks) {
+        if (t !== giu && t.lienQuan?.includes(boId)) t.lienQuan = [...new Set(t.lienQuan.map(id => (id === boId ? giuId : id)))].filter(id => id !== t.id);
+    }
+    persist();
+    return giu;
+}
+
+/** Nối hai việc liên quan (cùng chủ đề / dự án) — cả hai chiều */
+export function noiLienQuan(idA, idB) {
+    const a = tasks.find(t => t.id === idA);
+    const b = tasks.find(t => t.id === idB);
+    if (!a || !b || idA === idB) throw new TaskError('Không tìm thấy công việc để nối', 404);
+    a.lienQuan = [...new Set([...(a.lienQuan || []), idB])];
+    b.lienQuan = [...new Set([...(b.lienQuan || []), idA])];
+    persist();
+}
+
 export function deleteTask(id) {
     const index = tasks.findIndex(t => t.id === id);
     if (index === -1) throw new TaskError('Không tìm thấy công việc', 404);
     tasks.splice(index, 1);
+    for (const t of tasks) if (t.lienQuan?.includes(id)) t.lienQuan = t.lienQuan.filter(x => x !== id);
     persist();
 }

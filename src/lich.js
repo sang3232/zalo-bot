@@ -43,6 +43,18 @@ export function moTaDue(due, gioKetThuc = '') {
     return `${pad(t.getHours())}:${pad(t.getMinutes())}${gioKetThuc ? `–${gioKetThuc}` : ''} ${ngay}`;
 }
 
+/**
+ * Bảng các ngày tới cho model, mỗi dòng "Thứ 5 = Thứ Năm 22/10/2026 (hôm nay)". Đo thật 22/10: GLM tự đếm
+ * thì hiểu "Thứ 5" là thứ Sáu; đưa sẵn bảng để model tra, không phải đếm.
+ */
+export function bangNgay(now = new Date(), soNgay = 14) {
+    return Array.from({ length: soNgay }, (_, i) => {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+        const so = d.getDay() === 0 ? 'CN' : `Thứ ${d.getDay() + 1}`;
+        return `${so} = ${THU[d.getDay()]} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}${[' (hôm nay)', ' (mai)'][i] || ''}`;
+    }).join('\n');
+}
+
 /** Khoá chống trùng: tiêu đề bỏ dấu + hạn chót */
 export function khoaTrung(tieuDe, due) {
     return `${removeVietnameseTones(tieuDe).replace(/[^a-z0-9]+/g, ' ').trim()}|${due || ''}`;

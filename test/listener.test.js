@@ -10,20 +10,35 @@ import { taoBoTest } from './helper.js';
  * Zalo Web thật 01/10/2026) trong trình duyệt ẩn. Không đụng tới Zalo thật.
  */
 
-// Thư mục dữ liệu tạm — phải đặt TRƯỚC khi nạp src/autoplan.js (schedule.js đọc lúc nạp)
+// Thư mục dữ liệu + cài đặt tạm — phải đặt TRƯỚC khi nạp src/autoplan.js (schedule.js đọc lúc nạp)
 process.env.ZALOBOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-data-'));
-const { startMessageListener } = await import('../src/listener.js');
-const { ganTrang, _noiBo } = await import('../src/autoplan.js');
+process.env.ZALOBOT_CONFIG = path.join(process.env.ZALOBOT_DATA_DIR, 'config.json');
+const ghiConfig = (anDaXem = {}) => {
+    fs.writeFileSync(process.env.ZALOBOT_CONFIG, JSON.stringify({
+        ai: { enabled: false }, reminders: { enabled: false }, khoFile: { docAnhBangGLM: false },
+        autoSchedule: { enabled: true, ocrInlineImages: true, visionFallback: false, scheduleFromText: false },
+        anDaXem: { enabled: true, tuMoChat: false, ...anDaXem }
+    }));
+    const t = new Date(Date.now() + Math.floor(Math.random() * 100000));   // loadConfig cache theo giờ sửa file
+    fs.utimesSync(process.env.ZALOBOT_CONFIG, t, t);
+};
+ghiConfig();
+const { startMessageListener, _noiBo: listenerNoiBo } = await import('../src/listener.js');
+const { ganTrang, ghiNhanTin, _noiBo } = await import('../src/autoplan.js');
+const { ganAnDaXem, trangThaiAnDaXem } = await import('../src/andaxem.js');
+const { docBuKhoangVang } = await import('../src/docbu.js');
+const kho = await import('../src/kho.js');
 const { chromium } = createRequire(import.meta.url)('playwright');
 
-const { test, ketThuc } = taoBoTest('Listener trên trang mẫu theo DOM Zalo Web thật (listener.js, autoplan.js)');
+const { test, ketThuc } = taoBoTest('Listener trên trang mẫu theo DOM Zalo Web thật (listener.js, autoplan.js, andaxem.js)');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const nghi = ms => new Promise(r => setTimeout(r, ms));
 
 let browser = null;
 for (const channel of [...new Set([process.env.BROWSER_CHANNEL, undefined, 'msedge'])]) {
     try {
-        browser = await chromium.launch({ channel, headless: true });
+        // Không phân giải tên miền nào: yêu cầu "đã xem" giả của trang mẫu không bao giờ ra tới Zalo thật
+        browser = await chromium.launch({ channel, headless: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
         break;
     } catch (e) { /* thử kênh khác */ }
 }
@@ -35,11 +50,13 @@ if (!browser) {
 try {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await context.newPage();
+    test('Ẩn "Đã xem": gắn được bộ chặn vào tab (CDP Fetch)', await ganAnDaXem(page), true);
     await page.goto(pathToFileURL(path.join(__dirname, 'zalo_mau.html')).href);
     await page.waitForFunction(() => window.__sanSang === true);
 
     const nhan = [];
-    await startMessageListener(page, (msg) => { nhan.push(msg); });   // chờ trang "yên" ≥ 5 giây mới sẵn sàng
+    const thuHoi = [];
+    await startMessageListener(page, (msg) => { nhan.push(msg); }, { onThuHoi: (ev) => { thuHoi.push(ev); } });   // chờ trang "yên" ≥ 5 giây mới sẵn sàng
     test('Lúc bắt đầu: tin có sẵn và thanh bên chỉ vào bộ nhớ đệm', nhan.length, 0);
 
     // Lấy tin mới phát sinh sau một thao tác
@@ -147,9 +164,41 @@ try {
         m.map(x => `${x.kind}|${x.nguoiGui}|${x.content}`).sort(),
         ['chat|Cô Lan|Cô Lan nhắn cùng lúc', 'conv|Chị Hoa|Chị Hoa nhắn cùng lúc', 'conv|Hùng|Hùng nhắn cùng lúc', 'conv|Mẹ|Mẹ nhắn cùng lúc']);
 
+    // Log thật 20/10: Zalo sửa chữ dòng xem trước của CÙNG một tin (tên @nhắc hiện chậm), rồi "thu hồi"
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Cả lớp nộp bài cho Cô @...' })), 900);
+    test('Thanh bên: tin bị Zalo cắt "..." → ghi một lần, đánh dấu "…"', m.map(x => x.content), ['Cả lớp nộp bài cho Cô @…']);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Cả lớp nộp bài cho Cô @Lan ...' })), 900);
+    test('Thanh bên: Zalo chỉ sửa chữ (hiện tên @nhắc) → không ghi lặp', m.length, 0);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Tin nhắn đã được thu hồi' })), 900);
+    test('Thanh bên: "Tin nhắn đã được thu hồi" → không phải tin mới', m.length, 0);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Mai họp lúc 9h nha' })), 900);
+    test('Thanh bên: tin khác thật sau đó → vẫn ghi', m.map(x => x.content), ['Mai họp lúc 9h nha']);
+
     // Chat với chính mình: Chủ nhân đặt VIP "My Documents" để tự báo động từ điện thoại
     m = await sau(() => page.evaluate(() => doiXemTruoc('My Documents', { nguoi: 'Bạn', chu: 'Báo động thử từ điện thoại' })), 900);
     test('Thanh bên My Documents: "Bạn: …" vẫn báo, sender = My Documents (để khớp VIP)', m.map(x => [x.sender, x.isSelf, x.nguoiGui, x.isGroup]), [['My Documents', false, 'Tôi', false]]);
+
+    // --- Tin bị thu hồi (thuhoi.js) ---
+    test('Thanh bên: tin "nộp bài cho Cô @Lan" ở trên bị thu hồi → đã báo kèm chữ của tin đó',
+        thuHoi.map(e => [e.chat, e.nguoi, e.xemTruoc.startsWith('Cả lớp nộp bài cho Cô @Lan'), e.live]), [['Nhóm Dự án', 'Hùng', true, true]]);
+    thuHoi.length = 0;
+    const idSeThuHoi = await page.evaluate(() => themTin({ ten: 'Cô Lan', chu: 'Thứ 7 học bù tiết 3' }));
+    await nghi(300);
+    m = await sau(() => page.evaluate((id) => thuHoiTin(id), idSeThuHoi), 500);
+    test('Khung chat: tin bị thu hồi tại chỗ → báo đúng mã tin + đoạn chat', thuHoi.map(e => [e.chat, e.msgId, e.live]), [['Lớp 12A', idSeThuHoi, true]]);
+    test('… không thành tin mới', m.length, 0);
+    const idCuaMinh = await page.evaluate(() => themTin({ me: true, chu: 'Tin mình tự thu hồi' }));
+    await nghi(300);
+    await page.evaluate((id) => thuHoiTin(id), idCuaMinh);
+    await nghi(500);
+    test('Tin của chính mình bị thu hồi → không báo', thuHoi.length, 1);
+    await sau(() => page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Con nhớ mua sữa nhé' })), 900);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Tin nhắn đã được thu hồi' })), 900);
+    test('Thanh bên: dòng xem trước đổi thành "đã thu hồi" → báo kèm chữ của tin trước đó', thuHoi.slice(1).map(e => [e.chat, e.nguoi, e.xemTruoc, e.msgId]), [['Mẹ', 'Mẹ', 'Con nhớ mua sữa nhé', '']]);
+    test('… không thành tin mới', m.length, 0);
+    const khungDoc = await page.evaluate(() => window.__zaloBotDocKhungChat());
+    test('Đọc khung chat (cho đọc bù): có mã tin + giờ gửi, tin đã thu hồi được đánh dấu',
+        [khungDoc.length > 5, khungDoc.every(x => /^bb_msg_id_/.test(x.msgId) && x.guiLuc > 0), khungDoc.find(x => x.msgId === idSeThuHoi)?.thuHoi], [true, true, true]);
 
     // --- Nút tải file + lấy ảnh (autoplan.js) ---
     ganTrang(page);
@@ -171,6 +220,156 @@ try {
     await nghi(2600);   // hết khoảng "vừa đổi đoạn chat"
     m = await sau(() => page.evaluate(() => themTin({ me: true, chu: 'Mai 9h khám răng' }, 0)));
     test('Khung chat My Documents: tin của mình không bị coi là "tin của tôi"', m.map(x => [x.sender, x.isSelf, x.nguoiGui, x.isGroup]), [['My Documents', false, 'Tôi', false]]);
+
+    // --- Ẩn "Đã xem" trong trình duyệt thật (andaxem.js) ---
+    const loiMang = [];
+    page.on('requestfailed', r => loiMang.push([new URL(r.url()).pathname, r.failure()?.errorText || '']));
+    const guiThu = (duong) => page.evaluate((url) => fetch(url, { method: 'POST', mode: 'no-cors', body: 'x' }).then(() => 'di', () => 'loi'), `https://tt-chat2-wpa.chat.zalo.me${duong}?zpw_ver=663`);
+    test('Yêu cầu "đã xem" bị trình duyệt chặn', await guiThu('/api/message/seenv2'), 'loi');
+    await nghi(200);
+    test('… lỗi là ERR_BLOCKED_BY_CLIENT (chặn trước khi ra mạng)', /^net::ERR_BLOCKED_BY_CLIENT/.test(loiMang.find(([p]) => p === '/api/message/seenv2')?.[1] || ''), true);
+    test('… đếm + xác nhận chặn được trên máy này', [trangThaiAnDaXem().tong, trangThaiAnDaXem().daXacNhan], [1, true]);
+    await guiThu('/api/message/deliveredv2');
+    await nghi(200);
+    test('Yêu cầu "đã nhận" không bị chặn (chỉ hỏng vì test không có mạng)', loiMang.find(([p]) => p === '/api/message/deliveredv2')?.[1], 'net::ERR_NAME_NOT_RESOLVED');
+    test('"Đã nhận" không tính là đã chặn', trangThaiAnDaXem().tong, 1);
+
+    // --- Bot tự mở đoạn chat có ảnh / file mới (autoplan.js) ---
+    const tieuDe = () => page.evaluate(() => document.getElementById('tieuDe').textContent.trim());
+    const daXem = () => page.evaluate(() => ({ ...window.daXem }));
+    const fileDaLuu = () => fs.readdirSync(path.join(process.env.ZALOBOT_DATA_DIR, 'files'), { recursive: true }).map(String);
+    // Dòng thanh bên đổi → listener báo tin 'conv' → chuyển cho autoplan (như pipeline.js)
+    async function xemTruoc(ten, opts) {
+        const tin = await sau(() => page.evaluate(([ten, opts]) => doiXemTruoc(ten, opts), [ten, opts]), 900);
+        for (const t of tin) ghiNhanTin(t);
+        return tin;
+    }
+
+    m = await xemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Hình ảnh' });
+    test('Thanh bên: ảnh ở đoạn chat đang đóng → tin "Hình ảnh" (conv)', m.map(x => [x.kind, x.content]), [['conv', 'Hình ảnh']]);
+    await _noiBo.choTuMoXong();
+    test('Công tắc tự mở chat đang tắt → không mở', [await tieuDe(), (await daXem()).gui], ['My Documents', 0]);
+
+    ghiConfig({ tuMoChat: true, khongTuMo: ['Chị Hoa'] });
+    const TEN_FILE_2 = 'De cuong on tap.pdf';
+    await page.evaluate((ten) => { tinCho['Nhóm Dự án'] = [{ ten: 'Hùng', anh: 1 }, { ten: 'Hùng', file: { ten, size: '200 KB' } }]; }, TEN_FILE_2);
+    const anhTruoc = fileDaLuu().filter(f => f.includes('_anh_')).length;
+    const tong0 = trangThaiAnDaXem().tong;
+    await xemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: '[2 hình ảnh]' });
+    ghiNhanTin({ sender: 'Nhóm Dự án', groupName: 'Nhóm Dự án', nguoiGui: 'Hùng', isGroup: true, kind: 'conv', content: TEN_FILE_2, file: { ten: TEN_FILE_2, dungLuong: '' } });
+    await _noiBo.choTuMoXong();
+    test('Tự mở: lấy ảnh mới trong đoạn chat (lưu vào data/files)', fileDaLuu().filter(f => f.includes('_anh_')).length - anhTruoc, 1);
+    test('Tự mở: tải file chỉ thấy ở thanh bên', fileDaLuu().some(f => f.endsWith(TEN_FILE_2)), true);
+    test('Tự mở: Zalo gửi "đã xem" một lần và bị chặn', [(await daXem()).gui, (await daXem()).loi, trangThaiAnDaXem().tong - tong0], [1, 1, 1]);
+    test('Tự mở: xong thì quay về My Documents', await tieuDe(), 'My Documents');
+
+    await xemTruoc('Mẹ', { nguoi: 'Bạn', chu: 'Hình ảnh' });
+    await _noiBo.choTuMoXong();
+    test('Ảnh do chính mình gửi (thanh bên "Bạn: …") → không mở', [await tieuDe(), (await daXem()).gui], ['My Documents', 1]);
+
+    await xemTruoc('Chị Hoa', { chu: 'Hình ảnh' });
+    await _noiBo.choTuMoXong();
+    test('Đoạn chat trong danh sách "không tự mở" → không mở', [await tieuDe(), (await daXem()).gui], ['My Documents', 1]);
+
+    // Chủ nhân đang để đoạn chat khác mở trong cửa sổ bot (không thao tác) → mở xong quay lại đúng đoạn chat đó
+    await page.evaluate(() => doiDoanChat('Mẹ'));
+    await nghi(2600);
+    await page.evaluate(() => { tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', anh: 1 }]; });
+    await xemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Hình ảnh' });
+    await _noiBo.choTuMoXong();
+    test('Đang mở đoạn chat khác → tự mở xong quay lại đoạn chat đó', await tieuDe(), 'Mẹ');
+    test('… "đã xem" của cả hai lần mở đều bị chặn', [(await daXem()).gui, (await daXem()).loi], [3, 3]);
+
+    // Mở chat mà Zalo không gửi "đã xem" nào (tin đã đọc trên điện thoại / Zalo đổi cách gửi)
+    await page.evaluate(() => { khongGuiDaXem.push('Lớp 12A', 'Mẹ'); tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', anh: 1 }]; });
+    await xemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: '[3 hình ảnh]' });
+    await _noiBo.choTuMoXong();
+    let s = trangThaiAnDaXem();
+    test('1 lần mở không thấy "đã xem" để chặn → vẫn tự mở', [s.khongThayLienTiep, s.tuMo.ok], [1, true]);
+    await page.evaluate(() => { tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', anh: 1 }]; });
+    await xemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: '[5 hình ảnh]' });
+    await _noiBo.choTuMoXong();
+    s = trangThaiAnDaXem();
+    test('2 lần liền → tạm dừng tự mở chat', [s.tuMo.ok, !!s.tamDung], [false, true]);
+    const mo0 = (await daXem()).mo;
+    await page.evaluate(() => { tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', anh: 1 }]; });
+    await xemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: '[4 hình ảnh]' });
+    await _noiBo.choTuMoXong();
+    test('Đang tạm dừng → không mở nữa', [await tieuDe(), (await daXem()).mo], ['Mẹ', mo0]);
+    await guiThu('/api/message/seenv2');
+    test('Chặn được lần nữa → hết tạm dừng', trangThaiAnDaXem().tuMo.ok, true);
+
+    // Ảnh thứ hai trong cùng nhóm: thanh bên lại ghi "Hình ảnh" (sau một tin khác) → vẫn là tin mới, vẫn tự mở
+    // (thật: chống trùng dòng "Hình ảnh" 2 phút; test rút còn 1 giây)
+    listenerNoiBo.datChongTrungAnh(1000);
+    await page.evaluate(() => { tinCho['Nhóm Dự án'] = [{ ten: 'Hùng', anh: 1 }]; });
+    await xemTruoc('Nhóm Dự án', { nguoi: 'Lan', chu: 'ok anh' });
+    await _noiBo.choTuMoXong();
+    const moTruocAnh2 = (await daXem()).mo;
+    m = await xemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Hình ảnh' });
+    test('Ảnh thứ hai trong ngày ("Hình ảnh" lặp lại) vẫn được báo', m.map(x => x.content), ['Hình ảnh']);
+    await _noiBo.choTuMoXong();
+    test('… và bot tự mở để đọc (rồi quay lại đoạn chat đang mở)', [(await daXem()).mo - moTruocAnh2 >= 1, await tieuDe()], [true, 'Mẹ']);
+
+    // Chủ nhân vừa bấm trong cửa sổ bot → bot chờ, không tự chuyển chat
+    await page.evaluate(() => { window.__zbLanChamCuoi = Date.now(); tinCho['Nhóm Dự án'] = [{ ten: 'Hùng', anh: 1 }]; });
+    const gui0 = (await daXem()).gui;
+    const mo1 = (await daXem()).mo;
+    await xemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: '[2 hình ảnh]' });
+    await _noiBo.choTuMoXong();
+    test('Chủ nhân đang dùng cửa sổ bot → chưa mở', [await tieuDe(), (await daXem()).mo], ['Mẹ', mo1]);
+
+    // Hai đoạn chat trùng tên → không mở (tránh mở nhầm)
+    await page.evaluate(() => {
+        window.__zbLanChamCuoi = 0;
+        document.getElementById('dsHoiThoai').insertAdjacentHTML('beforeend', hoiThoaiHtml({ ten: 'Chị Hoa', chu: 'Chào em' }));
+    });
+    ghiConfig({ tuMoChat: true });
+    await xemTruoc('Chị Hoa', { chu: '[2 hình ảnh]' });
+    await _noiBo.choTuMoXong();
+    test('Hai đoạn chat trùng tên → không mở', [await tieuDe(), (await daXem()).mo, (await daXem()).gui], ['Mẹ', mo1, gui0]);
+
+    // --- Đọc bù khoảng bot vắng (docbu.js) ---
+    const VANG_TU = Date.now() - 3 * 3600000;
+    const VANG_DEN = Date.now() - 10 * 60000;
+    await page.evaluate(({ tu, den }) => {
+        khongGuiDaXem.length = 0;
+        // Mọi đoạn chat có tin cuối 5 ngày trước, trừ Lớp 12A (1 giờ trước, còn tin chưa đọc)
+        for (const m of document.querySelectorAll('.msg-item')) datNhanGio(m.querySelector('.conv-item-title__name').textContent.trim(), '5', 'STR_DAY');
+        datNhanGio('Lớp 12A', '1', 'STR_HOURS');
+        danhDauChuaDoc('Lớp 12A');
+        const P = 60000;
+        lichSuCu['Lớp 12A'] = [
+            { ten: 'Cô Lan', chu: 'Tin trước khi bot tắt 1', guiLuc: tu - 120 * P },
+            { ten: 'Cô Lan', chu: 'Tin trước khi bot tắt 2', guiLuc: tu - 60 * P },
+            { ten: 'Cô Lan', chu: 'Đọc bù 1: thứ 7 kiểm tra 15 phút', guiLuc: tu + 10 * P },
+            { ten: 'Hùng', dName: 'Hùng', chu: 'Đọc bù 2: nhớ mang máy tính', guiLuc: tu + 20 * P },
+            { ten: 'Cô Lan', anh: 1, guiLuc: tu + 30 * P },
+            { ten: 'Cô Lan', chu: 'Đọc bù 3', guiLuc: tu + 40 * P },
+            { ten: 'Hùng', chu: 'Đọc bù 4', guiLuc: tu + 50 * P },
+            { ten: 'Cô Lan', file: { ten: 'Lich thi HK1.pdf', size: '120 KB' }, guiLuc: tu + 60 * P },
+            { ten: 'Cô Lan', chu: 'Đọc bù 5', guiLuc: tu + 70 * P },
+            { ten: 'Hùng', chu: 'Đọc bù 6', guiLuc: tu + 80 * P },
+            { ten: 'Cô Lan', chu: 'Đọc bù 7', guiLuc: den - 5 * P },
+            { ten: 'Cô Lan', chu: 'Tin sau khi bot chạy lại', guiLuc: den + 2 * P }
+        ];
+    }, { tu: VANG_TU, den: VANG_DEN });
+    const anhTruocBu = fileDaLuu().filter(f => f.includes('_anh_')).length;
+    const chanTruocBu = trangThaiAnDaXem().tong;
+    const kqBu = await docBuKhoangVang({ tu: VANG_TU, den: VANG_DEN });
+    test('Đọc bù: chỉ mở đoạn chat có tin sau lúc bot tắt (theo nhãn giờ ở thanh bên)', kqBu?.chat.map(c => c.ten), ['Lớp 12A']);
+    test('Đọc bù: cuộn lên tải tin cũ, chép đủ 9 tin trong khoảng vắng', kqBu?.soTin, 9);
+    const daBu = kho.timTin({ doanChat: 'Lớp 12A', tu: VANG_TU, den: VANG_DEN, gioiHan: 50 }).tin;
+    test('… vào kho với nguồn "đọc bù", đúng người gửi',
+        [daBu.length, daBu.every(t => t.nguon === 'doc_bu'), daBu.find(t => t.noiDung.startsWith('Đọc bù 2'))?.nguoiGui], [9, true, 'Hùng']);
+    test('… tin trước lúc bot tắt / sau lúc bot chạy lại không chép', [kho.timTin({ tuKhoa: 'truoc khi bot tat' }).tong, kho.timTin({ tuKhoa: 'sau khi bot chay lai' }).tong], [0, 0]);
+    test('… đọc ảnh gửi trong khoảng vắng', fileDaLuu().filter(f => f.includes('_anh_')).length - anhTruocBu, 1);
+    test('… tải file gửi trong khoảng vắng', fileDaLuu().some(f => f.endsWith('Lich thi HK1.pdf')), true);
+    test('… "đã xem" khi mở bị chặn', trangThaiAnDaXem().tong > chanTruocBu, true);
+    test('… xong quay lại đoạn chat đang mở trước đó', await tieuDe(), 'Mẹ');
+    test('… ghi lại lần đọc bù cho trợ lý / bản tin', kho.docBuTrong(VANG_TU, VANG_DEN)[0]?.soTin, 9);
+    const kqBu2 = await docBuKhoangVang({ tu: VANG_TU, den: VANG_DEN });
+    test('Đọc bù lần nữa → không chép trùng', kqBu2?.soTin, 0);
 } finally {
     await browser.close();
 }

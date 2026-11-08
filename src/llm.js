@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { logger } from './logger.js';
 import { getApiKey } from './ai.js';
-import { loadConfig } from './config.js';
+import { loadConfig, tuyChonNhaCungCap } from './config.js';
 
 /**
  * Gọi model lên lịch qua OpenRouter (mặc định z-ai/glm-5.3-flash), bắt trả JSON đúng khuôn.
@@ -57,10 +57,14 @@ class HttpError extends Error {
  *           images?: { b64: string, mime: string }[] }} opts  images: ảnh gửi kèm (model phải đọc được ảnh)
  * @returns {Promise<{ data: any, usage: object }>}
  */
-export async function askJson({ system, user, schemaName, schema, maxTokens = 8000, tag = 'GLM', model, images = [] }) {
-    const key = getScheduleKey();
-    if (!key) throw new Error('Chưa có khoá OpenRouter (giao diện → Cài đặt, hoặc OPENROUTER_API_KEY / YUYUKO_DIR trong .env)');
+// Không nhà cung cấp nào đáp ứng điều kiện (vd model không có nhà cung cấp "không lưu dữ liệu") → nói cách gỡ
+export function goiYLoiNhaCungCap(loi) {
+    return /no (?:allowed )?(?:endpoints|providers)/i.test(String(loi))
+        ? `${loi} — model này không có nhà cung cấp đáp ứng điều kiện bảo vệ dữ liệu; đổi model hoặc tắt "Chỉ dùng nhà cung cấp không lưu dữ liệu" trong Cài đặt → Phân tích AI`
+        : loi;
+}
 
+export function askJson({ system, user, schemaName, schema, maxTokens = 8000, tag = 'GLM', model, images = [] }) {
     const body = {
         model: model || loadConfig().autoSchedule?.model || process.env.GLM_MODEL || DEFAULT_SCHEDULE_MODEL,
         messages: [
@@ -77,11 +81,56 @@ export async function askJson({ system, user, schemaName, schema, maxTokens = 80
         reasoning: { effort: 'low', exclude: true },
         // Chỉ đi qua nhà cung cấp hỗ trợ JSON theo khuôn và không giữ dữ liệu để huấn luyện
         // autoSchedule.provider: thêm tuỳ chọn định tuyến của OpenRouter, VD { "ignore": ["OpenInference"] }
-        provider: { require_parameters: true, data_collection: 'deny', ...(loadConfig().autoSchedule?.provider || {}) },
+        provider: tuyChonNhaCungCap(loadConfig().autoSchedule?.provider),
         usage: { include: true },
         max_tokens: maxTokens,
         temperature: 0.1
     };
+    return goiOpenRouter(body, {
+        tag,
+        layKetQua: (data) => {
+            const choice = data?.choices?.[0];
+            if (!choice?.message?.content) throw new Error(`Model trả rỗng (finish_reason=${choice?.finish_reason})`);
+            return parseJsonReply(choice.message.content);
+        }
+    });
+}
+
+/**
+ * Trợ lý (src/troly): một lượt hội thoại có danh sách lệnh (OpenAI tools). Model trả lời chữ hoặc yêu cầu gọi lệnh.
+ * @param {{ messages: object[], tools: object[], model?: string, maxTokens?: number, tag?: string, toolChoice?: 'auto'|'none' }} opts
+ * @returns {Promise<{ data: { message: object, finish: string }, usage: object }>} usage.cost: tiền của lượt này ($)
+ */
+export function goiCongCu({ messages, tools, model, maxTokens = 4000, tag = 'Trợ lý', toolChoice = 'auto' }) {
+    const body = {
+        model: model || loadConfig().troLy?.model || DEFAULT_SCHEDULE_MODEL,
+        messages,
+        tools,
+        tool_choice: toolChoice,
+        reasoning: { effort: 'low', exclude: true },
+        provider: tuyChonNhaCungCap(loadConfig().troLy?.provider),
+        usage: { include: true },
+        max_tokens: maxTokens,
+        temperature: 0.2
+    };
+    return goiOpenRouter(body, {
+        tag,
+        layKetQua: (data) => {
+            const choice = data?.choices?.[0];
+            if (!choice?.message) throw new Error(`Model trả rỗng (finish_reason=${choice?.finish_reason})`);
+            return { message: choice.message, finish: choice.finish_reason };
+        }
+    });
+}
+
+/**
+ * Gửi một yêu cầu tới OpenRouter: khoá của bot (hoặc của Yuyuko), thử lại khi mạng lỗi / 429 / 5xx / layKetQua ném lỗi
+ * (vd model trả rỗng), ghi token + tiền + thời gian vào log.
+ * @returns {Promise<{ data: any, usage: object }>} data = layKetQua(câu trả lời thô)
+ */
+async function goiOpenRouter(body, { tag, layKetQua }) {
+    const key = getScheduleKey();
+    if (!key) throw new Error('Chưa có khoá OpenRouter (giao diện → Cài đặt, hoặc OPENROUTER_API_KEY / YUYUKO_DIR trong .env)');
 
     for (let attempt = 0; ; attempt++) {
         const t0 = Date.now();
@@ -103,13 +152,11 @@ export async function askJson({ system, user, schemaName, schema, maxTokens = 80
                 throw new Error(e.name === 'TimeoutError' ? `không phản hồi sau ${TIMEOUT_MS / 1000} giây` : `không kết nối được: ${e.message}`);
             }
             const data = await res.json().catch(() => null);
-            if (!res.ok || data?.error) throw new HttpError(res.status, data?.error?.message || `HTTP ${res.status}`);
+            if (!res.ok || data?.error) throw new HttpError(res.status, goiYLoiNhaCungCap(data?.error?.message || `HTTP ${res.status}`));
 
-            const choice = data?.choices?.[0];
             const usage = data?.usage || {};
             logger.info(`[${tag}] ${data?.model || body.model} @${data?.provider || '?'} — ${usage.prompt_tokens ?? '?'}→${usage.completion_tokens ?? '?'} token, $${Number(usage.cost || 0).toFixed(5)}, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-            if (!choice?.message?.content) throw new Error(`Model trả rỗng (finish_reason=${choice?.finish_reason})`);
-            return { data: parseJsonReply(choice.message.content), usage };
+            return { data: layKetQua(data), usage };
         } catch (err) {
             const status = err.status;
             const retryable = status === undefined || status === 429 || status >= 500;

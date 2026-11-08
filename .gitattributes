@@ -1,0 +1,10 @@
+# Repo lưu LF; máy Windows checkout ra CRLF hay LF đều được, git tự quy đổi khi add
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary

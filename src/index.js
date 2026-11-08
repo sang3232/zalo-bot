@@ -4,10 +4,17 @@ import { exec } from 'child_process';
 import { initBrowser } from './browser.js';
 import { checkLoginStatus, waitForLogin } from './auth.js';
 import { startMessageListener } from './listener.js';
-import { ganTrang, khoiDongLichTuDong } from './autoplan.js';
+import { ganTrang, khoiDongLichTuDong, docAnhMyDocumentsBoLo } from './autoplan.js';
 import { batDauNhacLich } from './reminders.js';
+import { khoiDongSoanViec } from './soanviec.js';
+import { khoiDongGhiNho } from './ghinho.js';
+import { khoiDongKho, batDauPhien, ketThucPhien } from './kho.js';
+import { khoiDongKhoFile } from './khofile.js';
+import { khoiDongBanTin } from './bantin.js';
 import { loadConfig } from './filter.js';
 import { handleMessage } from './pipeline.js';
+import { xuLyThuHoi } from './thuhoi.js';
+import { docBuSauKhiVang } from './docbu.js';
 import { getAiStatus } from './ai.js';
 import { startServer } from './server.js';
 import { bus } from './bus.js';
@@ -36,6 +43,9 @@ console.log(`
 // FIX: Số lần thử reconnect tối đa
 const MAX_RETRIES = 10;
 const RETRY_DELAY_MS = 5000;
+// Lỗi mạng (đổi Wi-Fi, mất mạng, 30/10): chờ mạng giãn dần, KHÔNG tính vào MAX_RETRIES
+const LOI_MANG = /ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_IO_SUSPENDED|ERR_ADDRESS_UNREACHABLE|ERR_CONNECTION_(?:RESET|REFUSED|TIMED_OUT|CLOSED|ABORTED)|ERR_TIMED_OUT|ERR_PROXY_CONNECTION_FAILED/;
+const CHO_MANG_MS = [10000, 20000, 40000, 60000, 120000, 300000];
 const HEARTBEAT_MS = 60000;
 const HEARTBEAT_TIMEOUT_MS = 15000;
 
@@ -67,9 +77,11 @@ async function main() {
     process.on('SIGINT', async () => {
         shuttingDown = true;
         logger.info('Đang đóng trình duyệt và dừng bot an toàn...');
+        ketThucPhien('tắt bot');
         await teardown();
         process.exit(0);
     });
+    process.on('exit', () => ketThucPhien('bot thoát'));
 
     // FIX: Bắt lỗi unhandled để bot không chết yên lặng
     process.on('unhandledRejection', (reason) => {
@@ -100,9 +112,20 @@ async function main() {
         exec(`start "" "${uiUrl}"`);
     }
 
+    // Kho tin nhắn lâu dài (lần đầu nạp tin cũ từ lịch sử + log) — trợ lý tra cứu tin theo khoảng thời gian
+    try {
+        khoiDongKho({ giuNgay: config.kho?.giuNgay });
+        khoiDongKhoFile();
+        khoiDongBanTin();
+    } catch (e) {
+        logger.error('[Kho] Không mở được kho tin nhắn — bot vẫn chạy, trợ lý không tra được tin', e.message);
+    }
+
     // Nhắc lịch + hộp file thả tay chạy độc lập với Zalo Web (Zalo rớt mạng / --ui-only vẫn nhắc đúng giờ)
     batDauNhacLich();
     khoiDongLichTuDong();
+    khoiDongSoanViec();   // soạn chi tiết cho công việc tạo từ Zalo (việc cần làm, nguồn, thông tin từ tài liệu, gộp việc trùng)
+    khoiDongGhiNho();     // sổ ghi nhớ từng đoạn chat (tóm tắt, việc đang mở, lưu ý khi xét tin khẩn)
 
     if (uiOnly) {
         setBotStatus('ui-only', 'Chạy với --ui-only: không mở Zalo Web');
@@ -112,6 +135,7 @@ async function main() {
 
     // Đóng phiên trình duyệt hiện tại và vô hiệu hóa mọi handler của nó
     async function teardown() {
+        ketThucPhien('mất kết nối Zalo');
         generation++;
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -157,7 +181,25 @@ async function main() {
         }, HEARTBEAT_MS);
     }
 
-    // Kết nối một lần. Trả về true nếu thành công.
+    // Ghi phiên chạy vào kho; bot vắng ≥ 30 phút từ lần trước → báo (tin trong khoảng đó bot không có)
+    function baoKhoangVang() {
+        let vang = null;
+        try {
+            vang = batDauPhien();
+        } catch (e) {
+            logger.warn(`[Kho] Không ghi được phiên chạy: ${e.message}`);
+        }
+        if (!vang) return null;
+        const pad = n => String(n).padStart(2, '0');
+        const moTa = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+        const docBu = loadConfig().anDaXem?.docBu !== false;
+        const body = `Từ ${moTa(vang.tu)} đến ${moTa(vang.den)} bot không đọc Zalo — ${docBu ? 'bot sẽ mở các đoạn chat có tin trong khoảng này để đọc bù (không gửi "đã xem"), nếu đã chặn được "đã xem" trên máy này.' : 'tin nhắn trong khoảng này không có trong kho, trợ lý không tra được.'}`;
+        logger.warn(`[Kho] ⏸️ ${body}`);
+        bus.emit('notice', { kind: 'gap', title: '⏸️ Bot đã tắt một thời gian', body, at: Date.now() });
+        return vang;
+    }
+
+    // Kết nối một lần. Trả về true nếu thành công, 'mang' nếu hỏng vì mạng, false nếu lỗi khác.
     async function connectOnce() {
         try {
             setBotStatus('connecting', 'Đang mở Zalo Web');
@@ -184,7 +226,7 @@ async function main() {
 
             // 2. Bắt đầu lắng nghe tin nhắn
             setBotStatus('connecting', 'Đang ghi nhớ tin nhắn cũ (không báo động tin cũ)');
-            await startMessageListener(page, handleMessage);
+            await startMessageListener(page, handleMessage, { onThuHoi: xuLyThuHoi });
             watchSession(page);
             ganTrang(page);   // file tải về trong trình duyệt của bot → lịch tự động
 
@@ -192,44 +234,61 @@ async function main() {
             retryCount = 0;
             setBotStatus('running');
             logger.info('🟢 Bot đang chạy và giám sát tin nhắn Zalo 24/7. Nhấn Ctrl+C để dừng.');
+            const vang = baoKhoangVang();
+            // Chưa mở chat nào → mở My Documents (tin gửi vào đó: chữ đầy đủ, ảnh, file) + đọc bù ảnh 24 giờ qua
+            setTimeout(() => { docAnhMyDocumentsBoLo().catch(() => {}); }, 3000);
+            // Bot vừa vắng → mở các đoạn chat có tin trong khoảng vắng, đọc bù vào kho (src/docbu.js)
+            docBuSauKhiVang(vang);
             return true;
         } catch (err) {
+            if (shuttingDown) return false;   // Ctrl+C lúc đang chờ QR / đang kết nối: trình duyệt bị đóng có chủ đích
             logger.error('Lỗi hệ thống', err.message);
-            return false;
+            return LOI_MANG.test(err.message) ? 'mang' : false;
         }
     }
 
     // FIX: Chỉ cho phép MỘT luồng reconnect tại một thời điểm. Trước đây sự kiện 'close', heartbeat
     //      và handler của trang cũ cùng gọi reconnect song song → 2 Chromium mở chung thư mục user_data
     //      ("profile is already in use") và đóng browser của nhau → đốt hết 10 lượt thử trong ~30 giây.
-    async function attemptReconnect() {
+    async function attemptReconnect(loiMang = false) {
         if (reconnecting || shuttingDown) return;
         reconnecting = true;
+        let lanChoMang = 0;
         try {
             while (!shuttingDown) {
-                retryCount++;
-                if (retryCount > MAX_RETRIES) {
-                    setBotStatus('stopped', `Đã thử kết nối lại ${MAX_RETRIES} lần không thành công`);
-                    logger.error(`❌ Đã thử kết nối lại ${MAX_RETRIES} lần mà không thành công. Bot dừng lại.`);
-                    process.exit(1);
+                let cho = RETRY_DELAY_MS;
+                if (loiMang) {
+                    cho = CHO_MANG_MS[Math.min(lanChoMang++, CHO_MANG_MS.length - 1)];
+                    setBotStatus('reconnecting', `Mất mạng — thử lại sau ${cho / 1000} giây`);
+                    logger.info(`📶 Mạng có vấn đề — chờ ${cho / 1000} giây rồi kết nối lại (không tính vào ${MAX_RETRIES} lượt thử)`);
+                } else {
+                    retryCount++;
+                    if (retryCount > MAX_RETRIES) {
+                        setBotStatus('stopped', `Đã thử kết nối lại ${MAX_RETRIES} lần không thành công`);
+                        logger.error(`❌ Đã thử kết nối lại ${MAX_RETRIES} lần mà không thành công. Bot dừng lại.`);
+                        process.exit(1);
+                    }
+                    setBotStatus('reconnecting', `Lần thử ${retryCount}/${MAX_RETRIES}`);
+                    logger.info(`🔄 Thử kết nối lại lần ${retryCount}/${MAX_RETRIES} sau ${RETRY_DELAY_MS / 1000} giây...`);
                 }
-
-                setBotStatus('reconnecting', `Lần thử ${retryCount}/${MAX_RETRIES}`);
-                logger.info(`🔄 Thử kết nối lại lần ${retryCount}/${MAX_RETRIES} sau ${RETRY_DELAY_MS / 1000} giây...`);
 
                 // Đóng hẳn browser cũ (giải phóng user_data) trước khi mở lại
                 await teardown();
-                await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
+                await new Promise(resolve => setTimeout(resolve, cho));
 
-                if (await connectOnce()) return;
+                const kq = await connectOnce();
+                if (kq === true) return;
+                loiMang = kq === 'mang';
+                if (!loiMang) lanChoMang = 0;
             }
         } finally {
             reconnecting = false;
         }
     }
 
-    if (!(await connectOnce())) {
-        await attemptReconnect();
+    const lanDau = await connectOnce();
+    if (lanDau !== true) {
+        await attemptReconnect(lanDau === 'mang');
     }
 }
 

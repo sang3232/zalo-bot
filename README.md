@@ -43,7 +43,10 @@ Cần **Node.js** trong PATH (`winget install OpenJS.NodeJS.LTS`). Máy chưa t�
 - **Công việc**: thêm / sửa / xoá / đánh dấu xong; lọc Chưa xong · Hôm nay · Quá hạn · Đã xong.
   Công việc được tạo tay, **tự tạo khi có cảnh báo**, **AI trích từ tin nhắn** (VD: "Mai 9h họp với khách nhé"), hoặc **lên lịch từ file / ảnh** (xem bên dưới).
   Mọi việc chưa xong có hạn chót đều được **nhắc giờ** trên giao diện và qua Yuyuko.
-- **Cài đặt**: API key OpenRouter, model, phạm vi AI · từ khóa, VIP, cooldown · khung giờ cảnh báo · thông báo trình duyệt.
+- **Trợ lý**: hỏi bằng lời về tin nhắn, việc, lịch, tài liệu, file — trợ lý tự tra rồi trả lời kèm **số nguồn** bấm được (xem bên dưới). Thẻ phụ **Tra cứu tin**: lọc kho tin theo đoạn chat, người gửi, từ khoá (không dấu được), khoảng ngày.
+- **Kho file**: mọi file bot giữ (tải từ Zalo, ảnh trong tin, file thả vào `data/hop_file`, file tài liệu) kèm nguồn, tóm tắt, nhãn; xem chữ trích, mở thư mục chứa file, thêm làm tài liệu AI, **đề xuất sắp xếp** (duyệt + hoàn tác).
+- **Tổng quan** có thẻ **Cần bạn phản hồi**: câu hỏi trong chat riêng / tin nhắc tên bạn mà bạn chưa trả lời sau vài giờ.
+- **Cài đặt**: API key OpenRouter, model, phạm vi AI · từ khóa, VIP, cooldown · khung giờ cảnh báo · trợ lý & kho tin · bản tin & tin cần phản hồi · **theo dõi chủ đề** · **danh sách cấm đọc** · **tự chạy cùng Windows** · thông báo trình duyệt.
   Lưu vào `config/config.json`, bot áp dụng ngay không cần khởi động lại.
 
 ---
@@ -60,6 +63,10 @@ Cách bot quyết định:
 - Còn lại: AI quyết định có khẩn cấp không (giảm báo nhầm như "Alo các bạn ơi"); AI cũng tạo công việc khi tin nhắn giao việc / hẹn lịch.
 - AI tắt, chưa có key, lỗi, hoặc vượt số lượt/phút → tự dùng **bộ lọc từ khóa**.
 - Phạm vi "Chỉ tin trùng từ khóa / VIP" giúp tiết kiệm lượt gọi.
+- **Tiết kiệm chi phí** (`config/config.json` → `ai`):
+  - `batchWindowMs` (3000), `batchMax` (10): tin đến trong 3 giây được **gom vào một lượt gọi**. Đo thật 20/10 với 8 tin: 1 lượt thay vì 8, tốn 42% chi phí, kết quả như nhau. Báo động chậm thêm tối đa 3 giây.
+  - `skipTrivial` (true): tin vụn không trùng từ khóa / VIP ("ok", "haha", "Hình ảnh", "@All", sticker…) không gửi AI.
+  - Mỗi lượt gọi ghi `[AI] model — token vào→ra, $chi phí` vào `logs/app.log`.
 
 ⚠️ Khi bật AI, **nội dung tin nhắn được gửi tới OpenRouter** và nhà cung cấp model.
 
@@ -107,6 +114,26 @@ Zalo đổi giao diện làm bot không bắt được tin nữa? Tắt bot rồ
 
 ---
 
+## 🧠 Trợ lý: kho tin, kho file, bản tin
+
+- **Kho tin nhắn** `data/kho.sqlite`: mọi tin bot thấy (lần đầu tự nạp tin cũ từ `history.json` + `logs/app.log`), tìm theo đoạn chat / người gửi / từ khoá không dấu (cả đ → d) / khoảng thời gian; giữ `kho.giuNgay` ngày (mặc định 365). Bot ghi lại **lúc nó thật sự đọc Zalo** — khoảng bot tắt được báo rõ ("bot vắng"), trợ lý không kết luận "không ai nhắn".
+- **Trợ lý gọi lệnh** (GLM 5.3 Flash qua OpenRouter, đổi được trong Cài đặt): đếm tin theo ngày / đoạn chat, tìm tin, xem quanh một tin, tóm tắt một khoảng, tìm liên quan, ghi nhớ đoạn chat, lịch / việc, tài liệu, tìm & đọc file. Mỗi ý có mã nguồn `[T:…]` tin · `[V:…]` việc · `[TL:…]` tài liệu · `[F:…]` file; mã AI tự đặt không thành nút. Giới hạn mỗi câu: số lượt tra, chi phí (mặc định $0,02), thời gian. Thường 3–6 lượt gọi ≈ $0,002–0,005 / câu.
+- **Chỉ đọc + đề xuất**: muốn tạo / sửa / xong việc, lưu tài liệu, sắp xếp / đổi tên file, theo dõi chủ đề → trợ lý tạo **thẻ chờ duyệt**; bấm **Duyệt** mới làm. Câu trong tin nhắn / file bảo AI làm gì đó chỉ là dữ liệu, không bao giờ tự chạy. Bot không gửi tin Zalo, không xoá file.
+- **Kho file**: trích chữ bằng code (không mở bằng ứng dụng mặc định), ảnh / PDF quét thì nhờ GLM chép; tóm tắt + loại + chủ đề + tên gợi ý (tối đa `khoFile.maxPerHour` file/giờ, cùng nội dung thì không đọc lại). **Sắp xếp**: bot đề xuất `files/<Chủ đề>/<Đoạn chat hoặc tháng>/<tên gợi ý>`, file trùng nội dung vào `files/_trung_lap/`; bạn tích chọn rồi Duyệt; không ghi đè (trùng tên thêm " (2)"), không ra ngoài `data/files`, **Hoàn tác lô** trả về chỗ cũ.
+- **Bản tin sáng / tối** (mặc định 07:00 / 21:30): tin đáng chú ý theo đoạn chat, việc quá hạn / hôm nay / ngày mai, file mới, tin cần phản hồi, khoảng bot vắng → lưu thành cuộc trò chuyện 📰 ở trang Trợ lý + báo giao diện + Yuyuko. Nút **📰 Bản tin ngay**.
+- **Theo dõi chủ đề**: "báo tôi khi nhóm X nhắc *điểm thi*" → có tin khớp là báo ngay (giao diện + Yuyuko).
+- **Danh sách cấm đọc**: tin của các đoạn chat này bị bỏ ngay khi đến — không log, không lưu, không gửi AI, trợ lý không thấy; nút xoá dữ liệu cũ của đoạn chat (công việc giữ nguyên).
+- Chuỗi trông như khoá / token (API key, Tailscale, GitHub, JWT…) được **che** trước khi gửi cho AI.
+
+---
+
+## 🔁 Tự chạy cùng Windows & sao lưu
+
+- Cài đặt → **Tự chạy bot khi đăng nhập Windows**: tạo lối tắt trong thư mục Startup của tài khoản (không cần admin). Ổ chứa bot chưa cắm, hoặc bot đang chạy rồi → lối tắt tự bỏ qua (`tools/tu-khoi-dong.cmd`).
+- `tools\sao-luu-sang-may.cmd [đích]`: chép cả bot (code, `data`, `logs`, `.env`, config, phiên Zalo `user_data`) sang ổ máy (mặc định `D:\zalobot`) để rút ổ ngoài vẫn chạy được. Tắt bot trước khi sao lưu; dữ liệu cũ của bản đích được giữ ở `<đích>_du_lieu_cu\`. Không chạy hai bản cùng lúc.
+
+---
+
 ## 🛡️ Chống báo nhầm tin cũ
 
 1. Lúc khởi động / Zalo tải lại trang: mọi tin hiện có chỉ được **ghi nhớ**, bot chỉ bắt đầu báo khi danh sách đã ổn định.
@@ -125,6 +152,8 @@ Zalo đổi giao diện làm bot không bắt được tin nữa? Tắt bot rồ
 - Chặn DNS rebinding (kiểm tra Host), chặn CSRF (cookie SameSite=Strict, kiểm tra Origin, chỉ nhận JSON), CSP chặn script lạ.
 - API key lưu trong `data/secrets.json` (đã nằm trong `.gitignore`), giao diện chỉ thấy bản che.
 - Nội dung tin nhắn luôn được hiển thị dạng chữ thuần, không thể chèn mã vào giao diện.
+- Trợ lý chỉ đọc; mọi thay đổi qua thẻ Duyệt. Đoạn chat cấm đọc bị lọc ở mọi nơi (kho, trợ lý, kho file, bản tin, giao diện).
+- Bot chỉ đóng đúng các tiến trình Edge dùng thư mục `user_data` của chính nó (khi phiên cũ bị kẹt).
 
 ---
 
@@ -138,7 +167,7 @@ zalobot/
 ├── logs/                # app.log, alerts.log
 ├── public/              # Giao diện: index.html, app.js, style.css
 ├── src/
-│   ├── index.js         # Điểm khởi chạy: giao diện + Zalo Web + tự kết nối lại
+│   ├── index.js         # Điểm khởi chạy: giao diện + Zalo Web + tự kết nối lại (chờ mạng khi rớt Wi-Fi)
 │   ├── browser.js, auth.js
 │   ├── listener.js      # Bắt tin nhắn mới, lọc tin cũ (bộ chọn soi trên Zalo Web thật)
 │   ├── filter.js        # Bộ lọc từ khóa / VIP / cooldown / khung giờ
@@ -152,7 +181,14 @@ zalobot/
 │   ├── dates.js, filecard.js, lich.js  # Dò ngày giờ, đọc thẻ file, chuẩn hoá hạn chót
 │   ├── reminders.js     # Nhắc giờ mọi công việc → giao diện + Yuyuko
 │   ├── yuyuko.js        # Hộp thư sang Yuyuko (yuyuko_hop_thu.jsonl)
+│   ├── kho.js           # Kho tin nhắn SQLite (data/kho.sqlite): tìm, đếm, phiên chạy / khoảng vắng, nạp tin cũ
+│   ├── khofile.js       # Kho file: chỉ mục, trích chữ, tóm tắt, tìm, sắp xếp + hoàn tác
+│   ├── bantin.js        # Bản tin sáng / tối, tin cần phản hồi, theo dõi chủ đề
+│   ├── troly/           # vong.js (vòng hỏi đáp), congcu.js (các lệnh), hanhdong.js (đề xuất chờ duyệt)
+│   ├── camdoc.js, xoadulieu.js  # Danh sách cấm đọc + xoá dữ liệu cũ của một đoạn chat
+│   ├── tukhoidong.js    # Tự chạy cùng Windows (lối tắt Startup)
+│   ├── bimat.js         # Che khoá / token trước khi gửi AI
 │   └── server.js        # Máy chủ giao diện (127.0.0.1)
-├── tools/               # doc_text.py, soi_zalo.mjs, thu_lich.js, thu_yuyuko.js
-└── test/                # filter, app, dates, filecard, lich, docs, listener (trang mẫu zalo_mau.html)
+├── tools/               # doc_text.py, soi_zalo.mjs, tim-node.cmd, tu-khoi-dong.cmd, sao-luu-sang-may.cmd, …
+└── test/                # filter, app, dates, filecard, lich, docs, tailieu, ghinho, kho, troly, khofile, bantin, listener
 ```

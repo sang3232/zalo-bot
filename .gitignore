@@ -6,3 +6,6 @@ data/
 sao_luu/
 logs/
 config/config.json
+__pycache__/
+*.pyc
+.claude/

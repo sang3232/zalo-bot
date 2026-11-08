@@ -1,4 +1,5 @@
 import { askJson } from './llm.js';
+import { bangNgay } from './lich.js';
 
 /**
  * Hai lượt hỏi GLM:
@@ -50,8 +51,10 @@ export function dongTin(t, now = new Date()) {
 export function dungNguCanh(ctx) {
     const parts = [
         `THỜI ĐIỂM HIỆN TẠI: ${moTaBayGio(ctx.now)}`,
+        `CÁC NGÀY TỚI (tra bảng này, không tự đếm thứ):\n${bangNgay(ctx.now)}`,
         `NGUỒN: Zalo — đoạn chat "${ctx.nhom || ctx.nguoiGui || '?'}"${ctx.laNhom ? ' (nhóm)' : ''}, người gửi "${ctx.nguoiGui || '?'}"`
     ];
+    if (ctx.ghiNho) parts.push(`=== DỮ LIỆU: GHI NHỚ VỀ ĐOẠN CHAT (bot tóm tắt từ các lần trước) ===\n${ctx.ghiNho}`);
     if (ctx.viecDaGhi?.length) {
         parts.push(`VIỆC BOT ĐÃ GHI TỪ ĐOẠN CHAT NÀY (mã | tiêu đề | thời gian | địa điểm):\n${ctx.viecDaGhi.map(v => `${v.ma} | ${v.tieu_de} | ${v.thoi_gian} | ${v.dia_diem || '-'}`).join('\n')}`);
     }

@@ -12,6 +12,9 @@
 <style>
   .none { display: none; }
   .file-message__container:hover .file-message__content-actions.none { display: flex; }
+  /* Khung tin cuộn được: cuộn lên đầu thì "tải" thêm tin cũ (đọc bù, src/docbu.js) */
+  #messageViewContainer { height: 360px; overflow-y: auto; }
+  #conversationList { height: 600px; overflow-y: auto; }
 </style>
 </head>
 <body class="notranslate default web active">
@@ -46,6 +49,7 @@
 <script>
 let soTin = 1000;
 let tsCuoi = 0;
+const CHU_GIO = { STR_FEW_SECONDS: 'Vài giây', STR_MINS: 'phút', STR_HOURS: 'giờ', STR_DAY: 'ngày' };
 
 function hoiThoaiHtml({ ten, nguoi = '', chu, khoaGio = 'STR_DAY', soGio = '1', nhieuNguoi = false, ghim = false, icon = '' }) {
   return `
@@ -57,7 +61,7 @@ function hoiThoaiHtml({ ten, nguoi = '', chu, khoaGio = 'STR_DAY', soGio = '1', 
       <div class="conv-status grid-item"></div>
       <div class="conv-item-title__name truncate grid-item"><div class="truncate">${ten}</div></div>
       <div class="conv-item-title__more rel grid-item"><div class="flx flx-al-c"><div class="flx flx-center">
-        <span class="preview-time"><span>${soGio} <span data-translate-inner="${khoaGio}">${khoaGio === 'STR_FEW_SECONDS' ? 'Vài giây' : khoaGio === 'STR_MINS' ? 'phút' : 'ngày'}</span></span></span>
+        <span class="preview-time"><span>${soGio} <span data-translate-inner="${khoaGio}">${CHU_GIO[khoaGio] || 'ngày'}</span></span></span>
       </div></div></div>
       <div class="conv-item-body flx flx-al-c truncate grid-item"><div class="conv-item-body__main truncate flx flx-al-c w100">
         <div class="z-conv-message"><div class="z-conv-message__preview-message">
@@ -202,8 +206,42 @@ window.doiXemTruoc = function (ten, { nguoi = null, chu, khoaGio = 'STR_FEW_SECO
   gio.firstChild.nodeValue = soGio ? `${soGio} ` : '';
   const k = gio.querySelector('[data-translate-inner]');
   k.setAttribute('data-translate-inner', khoaGio);
-  k.textContent = khoaGio === 'STR_FEW_SECONDS' ? 'Vài giây' : khoaGio === 'STR_MINS' ? 'phút' : 'ngày';
+  k.textContent = CHU_GIO[khoaGio] || 'ngày';
 };
+
+// Chỉ đổi nhãn giờ của một dòng thanh bên (không đổi chữ xem trước → listener không coi là tin mới)
+window.datNhanGio = function (ten, soGio, khoaGio) {
+  for (const muc of document.querySelectorAll('.msg-item')) {
+    if (muc.querySelector('.conv-item-title__name').textContent.trim() !== ten) continue;
+    const gio = muc.querySelector('.preview-time > span');
+    gio.firstChild.nodeValue = soGio ? `${soGio} ` : '';
+    const k = gio.querySelector('[data-translate-inner]');
+    k.setAttribute('data-translate-inner', khoaGio);
+    k.textContent = CHU_GIO[khoaGio] || 'ngày';
+  }
+};
+
+// Dòng có tin chưa đọc: huy hiệu số (tên class đoán theo Zalo)
+window.danhDauChuaDoc = function (ten) {
+  const muc = [...document.querySelectorAll('.msg-item')].find(m => m.querySelector('.conv-item-title__name').textContent.trim() === ten);
+  muc.querySelector('.conv-item-title__more').insertAdjacentHTML('beforeend', '<span class="conv-unread-badge">1</span>');
+};
+
+// Tin cũ của từng đoạn chat (tham số taoTin, cũ → mới): mở chat chỉ hiện 4 tin cuối, cuộn lên đầu thì hiện thêm 4
+window.lichSuCu = {};
+let conLai = [];
+document.getElementById('messageViewContainer').addEventListener('scroll', async (e) => {
+  if (e.target.scrollTop > 2 || !conLai.length) return;
+  const them = conLai.splice(-4);
+  const khoi = document.querySelector('#messageViewScroll .block-date');
+  await new Promise(r => setTimeout(r, 300));   // "đang tải"
+  for (const o of them.reverse()) khoi.insertBefore(await taoTin(o), khoi.querySelector('.chat-item'));
+  e.target.scrollTop = 40;
+});
+
+window.tinCho = {};          // tên đoạn chat → các tin (tham số taoTin) hiện ra khi mở đoạn chat đó
+window.khongGuiDaXem = [];   // đoạn chat mở ra mà Zalo không gửi "đã xem" (vd tin đã đọc trên điện thoại)
+window.daXem = { mo: 0, gui: 0, loi: 0 };   // số lần bấm mở đoạn chat / gửi "đã xem" / "đã xem" bị chặn
 
 window.doiDoanChat = async function (ten) {
   document.getElementById('tieuDe').textContent = ten;
@@ -213,8 +251,35 @@ window.doiDoanChat = async function (ten) {
   const s = document.getElementById('messageViewScroll');
   s.innerHTML = '';
   const k = khoiNgay(true);
+  const cu = window.lichSuCu[ten] || [];
+  conLai = cu.slice(0, -4);
+  for (const o of cu.slice(-4)) k.appendChild(await taoTin(o));
   for (let i = 0; i < 3; i++) k.appendChild(await taoTin({ chu: `Lịch sử của ${ten} ${i}` }));
+  for (const o of (window.tinCho[ten] || [])) k.appendChild(await taoTin(o));
   s.appendChild(k);
+  document.getElementById('messageViewContainer').scrollTop = 1e6;   // như Zalo: mở chat thì ở cuối
+};
+
+// Bấm một dòng ở thanh bên → mở đoạn chat đó; như Zalo Web, mở chat có tin chưa đọc thì gửi "đã xem" lên máy chủ
+// (đường seenv2 thật). Trình duyệt test không phân giải tên miền nào → yêu cầu không bao giờ ra tới Zalo.
+document.getElementById('dsHoiThoai').addEventListener('click', async (e) => {
+  const muc = e.target.closest('.msg-item');
+  if (!muc) return;
+  const ten = muc.querySelector('.conv-item-title__name').textContent.trim();
+  daXem.mo++;
+  await doiDoanChat(ten);
+  if (ten === 'My Documents' || window.khongGuiDaXem.includes(ten)) return;
+  const url = muc.querySelector('.zavatar-multi')
+    ? 'https://tt-group-wpa.chat.zalo.me/api/group/seenv2?zpw_ver=663&zpw_type=30'
+    : 'https://tt-chat2-wpa.chat.zalo.me/api/message/seenv2?zpw_ver=663&zpw_type=30';
+  daXem.gui++;
+  fetch(url, { method: 'POST', mode: 'no-cors', body: 'params=gia' }).catch(() => { daXem.loi++; });
+});
+
+// Người gửi thu hồi một tin đang hiện trong khung chat: Zalo đổi chữ trong khung tin (giữ id)
+window.thuHoiTin = function (id) {
+  const chu = document.getElementById(id).querySelector('.text-message .text');
+  chu.textContent = 'Tin nhắn đã được thu hồi';
 };
 
 window.thaTim = function () {

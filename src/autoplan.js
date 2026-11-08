@@ -9,9 +9,13 @@ import { bus } from './bus.js';
 import { timTheFile, theTuDom } from './filecard.js';
 import { timMocThoiGian, nenGuiGLM } from './dates.js';
 import { docFile, docDuocKhong } from './docs.js';
+import { ghiNhan as ghiNhanFile } from './khofile.js';
 import { danhGiaFile, trichLich } from './planner.js';
 import { chuanHoa, khoaTrung, giongViec, moTaDue, docDue } from './lich.js';
 import { guiYuyuko } from './yuyuko.js';
+import { ghiNhoNgan } from './ghinho.js';
+import { coTheTuMo, choChanTu, ghiNhanKhongThayChan } from './andaxem.js';
+import { chuanTenChat } from './camdoc.js';
 
 /**
  * Lịch tự động từ Zalo (GLM qua OpenRouter, mặc định z-ai/glm-5.3-flash):
@@ -103,6 +107,9 @@ function giuChoFile(job) {
  */
 export function ganTrang(page) {
     trang = page;
+    // Biết lúc Chủ nhân đang dùng cửa sổ Zalo của bot → bot chưa tự chuyển đoạn chat
+    page.addInitScript(theoDoiNguoiDung).catch(() => {});
+    page.evaluate(theoDoiNguoiDung).catch(() => {});
     page.on('download', async (dl) => {
         try {
             const ten = dl.suggestedFilename();
@@ -112,6 +119,9 @@ export function ganTrang(page) {
             await dl.saveAs(duong);
             fileDaTai.set(khoaTen(ten), duong);
             logger.info(`[Lịch] Đã tải file "${ten}" → ${duong}`);
+            // Kho file: thẻ file đang chờ (cùng tên) cho biết file từ đoạn chat nào, ai gửi
+            const nguon = viecCho.find(j => !j.laAnh && khoaTen(j.file.ten) === khoaTen(ten)) || choFile.find(j => khoaTen(j.file.ten) === khoaTen(ten));
+            ghiNhanFile({ duong, nguon: 'zalo', doanChat: nguon && nguon.khoa !== 'tay' ? nguon.khoa : '', nguoiGui: nguon && nguon.khoa !== 'tay' ? nguon.nguoiGui : '', ten });
 
             const i = choFile.findIndex(j => khoaTen(j.file.ten) === khoaTen(ten));
             if (i >= 0) {
@@ -151,12 +161,14 @@ async function taiTuDong(the) {
         if (thay) {
             const khung = trang.locator('[data-zalobot-tai="1"]');
             const nut = khung.locator('a.file-message__actions.download, [data-translate-title="STR_DOWNLOAD_FILE"]').first();
-            try {
-                await khung.hover({ timeout: 3000 });
-                await nut.click({ timeout: 3000 });
-            } catch (e) {
-                await nut.evaluate(el => el.click(), undefined, { timeout: 3000 });   // nút còn ẩn / lớp phủ chặn chuột
-            }
+            await botThaoTac(async () => {
+                try {
+                    await khung.hover({ timeout: 3000 });
+                    await nut.click({ timeout: 3000 });
+                } catch (e) {
+                    await nut.evaluate(el => el.click(), undefined, { timeout: 3000 });   // nút còn ẩn / lớp phủ chặn chuột
+                }
+            });
             daBam = true;
         }
     } catch (e) {
@@ -202,6 +214,266 @@ async function layAnhTrongTin(msgId, toiDa = 4) {
     }, { msgId, toiDa });
 }
 
+// Chat với chính mình (My Documents): dòng ghim ở thanh bên + dòng phụ dưới tiêu đề khi đang mở (soi 01/10)
+const MY_DOCS_ITEM = '.msg-item[data-id="div_TabMsg_ThrdChFileXFER"]';
+const MY_DOCS_HEADER = '#header [data-translate-inner="STR_SEND2ME_STATUS_TEXT_CLOUD"]';
+const TIEU_DE_CHAT = '#header .header-title, .threadChat__title .header-title';
+const LA_ANH = /^\[?(?:\d+\s+)?(?:hình ảnh|ảnh|image|photo)\]?$/i;
+const MUC_HOI_THOAI = '.msg-item';                  // một dòng ở thanh bên
+const TEN_HOI_THOAI = '.conv-item-title__name';
+const GOM_MO_MS = 4000;                             // ảnh / file đến liền nhau trong một đoạn chat → mở một lần
+const NGUOI_DUNG_MS = 90 * 1000;                    // Chủ nhân vừa thao tác trong cửa sổ bot → chưa tự chuyển chat
+const ANH_MOI_LAN_MO = 8;                           // mỗi lần tự mở chat lấy ảnh của tối đa 8 tin
+let dangLayMyDocs = null;
+let hangDoiChat = Promise.resolve();
+const henMo = new Map();                            // đoạn chat → { msg, truoc, the: [], tu, hen, lanHoan }
+const luotMo = [];                                  // mốc các lần tự mở đoạn chat (giới hạn mỗi giờ)
+const daBaoKhongMo = new Set();                     // lý do chưa tự mở đã ghi log (mỗi lần chạy một lần)
+const nghi = ms => new Promise(r => setTimeout(r, ms));
+
+// Mọi thao tác chuyển đoạn chat trong cửa sổ bot chạy lần lượt (không hai việc cùng bấm chuyển chat)
+function xepHang(fn) {
+    const p = hangDoiChat.then(fn, fn);
+    hangDoiChat = p.catch(() => {});
+    return p;
+}
+
+// Chạy TRONG trang: ghi lúc Chủ nhân bấm chuột / gõ phím / cuộn trong cửa sổ Zalo của bot (thao tác của bot thì bỏ)
+function theoDoiNguoiDung() {
+    if (window.__zbTheoDoiNguoiDung) return;
+    window.__zbTheoDoiNguoiDung = true;
+    window.__zbLanChamCuoi = 0;
+    const ghi = () => { if (!window.__zbBotDangThaoTac) window.__zbLanChamCuoi = Date.now(); };
+    for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(ev, ghi, true);
+}
+
+// Bot bấm / rê chuột trong trang → không tính là Chủ nhân đang dùng cửa sổ
+async function botThaoTac(fn) {
+    await trang.evaluate(() => { window.__zbBotDangThaoTac = (window.__zbBotDangThaoTac || 0) + 1; }).catch(() => {});
+    try {
+        return await fn();
+    } finally {
+        await trang.evaluate(() => {
+            setTimeout(() => { window.__zbBotDangThaoTac = Math.max(0, (window.__zbBotDangThaoTac || 1) - 1); }, 500);
+        }).catch(() => {});
+    }
+}
+
+// Tên đoạn chat đang mở trong cửa sổ bot ('' = chưa mở chat nào). Không chờ như trang.textContent.
+async function tieuDeDangMo() {
+    if (!trang || trang.isClosed()) return '';
+    return trang.evaluate((sel) => (document.querySelector(sel)?.textContent || '').trim(), TIEU_DE_CHAT).catch(() => '');
+}
+
+/**
+ * Mở chat của chính Chủ nhân (My Documents) trong cửa sổ Zalo của bot. Chat này chỉ có Chủ nhân nên mở ra không báo
+ * "đã xem" cho ai. chiKhiChuaMo: Chủ nhân đang mở chat khác trong cửa sổ bot thì để yên. im: không ghi log khi mở được.
+ * @returns {Promise<boolean>} My Documents đang mở
+ */
+export async function moChatCuaToi({ chiKhiChuaMo = false, im = false } = {}) {
+    if (!trang || trang.isClosed()) return false;
+    try {
+        if (await trang.$(MY_DOCS_HEADER)) return true;
+        if (chiKhiChuaMo && await trang.$(TIEU_DE_CHAT)) return false;
+        await botThaoTac(() => trang.click(MY_DOCS_ITEM, { timeout: 5000 }));
+        await trang.waitForSelector(MY_DOCS_HEADER, { timeout: 8000 });
+        if (!im) logger.info('[My Documents] Đã mở chat của chính mình trong cửa sổ Zalo của bot — ảnh / file gửi vào đây bot đọc được');
+        return true;
+    } catch (e) {
+        logger.warn(`[My Documents] Không mở được chat của chính mình: ${String(e.message).split('\n')[0]}`);
+        return false;
+    }
+}
+
+/**
+ * Mở đoạn chat `ten` bằng cách bấm dòng của nó ở thanh bên (đoạn chat có tin mới nằm trên cùng). Không thấy, hoặc có
+ * nhiều đoạn chat trùng tên → không mở (tránh mở nhầm). Chỉ dùng khi đã ẩn "Đã xem" (andaxem.js).
+ */
+async function moChatTheoTen(ten) {
+    if (!trang || trang.isClosed() || !ten) return false;
+    if (await tieuDeDangMo() === ten) return true;
+    const n = await trang.evaluate(({ ten, muc, tenSel }) => {
+        document.querySelectorAll('[data-zalobot-mo]').forEach(e => e.removeAttribute('data-zalobot-mo'));
+        const ds = [...document.querySelectorAll(muc)].filter(m => (m.querySelector(tenSel)?.textContent || '').trim() === ten);
+        if (ds.length === 1) ds[0].setAttribute('data-zalobot-mo', '1');
+        return ds.length;
+    }, { ten, muc: MUC_HOI_THOAI, tenSel: TEN_HOI_THOAI });
+    if (n !== 1) {
+        logger.info(`[Tự mở chat] ${n ? `Có ${n} đoạn chat cùng tên "${ten}" — không mở để tránh nhầm` : `Không thấy "${ten}" ở thanh bên`}`);
+        return false;
+    }
+    await botThaoTac(() => trang.click('[data-zalobot-mo="1"]', { timeout: 5000 }));
+    await trang.waitForFunction(({ sel, ten }) => (document.querySelector(sel)?.textContent || '').trim() === ten,
+        { sel: TIEU_DE_CHAT, ten }, { timeout: 8000 });
+    return true;
+}
+
+/**
+ * Tin có ảnh trong khung chat đang mở, gửi từ `tuLuc` (id khung tin = lúc gửi), chưa lấy (đã thấy / đã lưu file).
+ * @returns {Promise<Array<{ id: string, ts: number, soAnh: number, nguoi: string, cuaToi: boolean }>>}
+ */
+async function anhMoiTrongChat(tuLuc) {
+    const daLuu = tenFileDaLuu();
+    const ds = await trang.evaluate((tu) => [...document.querySelectorAll('.chat-message[id^="bb_msg_id_"]')].map((el) => {
+        // Tên người gửi: dữ liệu React của tin (fiber cha cấp 2 có props.data.dName — soi 20/10)
+        let d = null;
+        const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
+        for (let f = fk ? el[fk] : null, i = 0; f && i < 8; i++, f = f.return) {
+            const x = f.memoizedProps?.data;
+            if (x && typeof x === 'object' && ('sendDttm' in x || 'cliMsgId' in x)) { d = x; break; }
+        }
+        return {
+            id: el.id,
+            ts: Number((el.id.match(/^bb_msg_id_(\d{13})/) || [])[1]),
+            soAnh: el.querySelectorAll('img.zimg-el').length,
+            nguoi: String(d?.dName || '').trim(),
+            cuaToi: el.matches('.me') || !!el.closest('.chat-item.me') || !!el.querySelector('.message-wrapper--me')
+        };
+    }).filter(x => x.ts >= tu && x.soAnh > 0), tuLuc);
+    return ds.filter(t => !daThayAnh.has(t.id) && !daLuu.some(f => f.includes(`_anh_${safeName(t.id)}_`)));
+}
+
+/**
+ * Ảnh / file mới ở một đoạn chat khác mà bot chỉ thấy ở thanh bên → hẹn tự mở đoạn chat đó để đọc (Cài đặt → "Bot tự
+ * mở đoạn chat có ảnh / file mới"; chỉ khi đã chặn được "đã xem", xem andaxem.js). Gom tin đến liền nhau, mở một lần.
+ * @returns {boolean} đã hẹn mở
+ */
+function henTuMoChat(msg, khoa, truoc, cfg, the = null) {
+    const ax = loadConfig().anDaXem || {};
+    if (!ax.tuMoChat || !trang || msg.isSelf || msg.kenhCuaToi || msg.isTest) return false;
+    if ((Array.isArray(ax.khongTuMo) ? ax.khongTuMo : []).some(x => chuanTenChat(x) === chuanTenChat(khoa))) return false;
+    const kt = coTheTuMo();
+    if (!kt.ok) {
+        if (!daBaoKhongMo.has(kt.lyDo)) {
+            daBaoKhongMo.add(kt.lyDo);
+            logger.info(`[Tự mở chat] Chưa tự mở "${khoa}": ${kt.lyDo}`);
+        }
+        return false;
+    }
+    let v = henMo.get(khoa);
+    if (!v) {
+        // Lấy cả ảnh chưa đọc trong 2 giờ qua: ảnh gửi liền nhau có thể không làm đổi dòng xem trước ở thanh bên
+        v = { msg, truoc, the: [], tu: Date.now() - 2 * 3600000, hen: null, lanHoan: 0 };
+        henMo.set(khoa, v);
+    }
+    if (the && !v.the.some(t => khoaTen(t.ten) === khoaTen(the.ten))) v.the.push(the);
+    clearTimeout(v.hen);
+    v.hen = setTimeout(() => {
+        henMo.delete(khoa);
+        xepHang(() => chayTuMoChat(khoa, v, cfg)).catch(e => logger.warn(`[Tự mở chat] Lỗi ở "${khoa}": ${e.message}`));
+    }, GOM_MO_MS);
+    v.hen.unref?.();
+    return true;
+}
+
+// Mở đoạn chat `khoa`, lấy ảnh mới + tải file đã hẹn, kiểm "đã xem" bị chặn, rồi quay về chỗ cũ
+async function chayTuMoChat(khoa, v, cfg) {
+    const ax = loadConfig().anDaXem || {};
+    if (!ax.tuMoChat || !coTheTuMo().ok || !trang || trang.isClosed()) return;
+
+    // Chủ nhân đang dùng cửa sổ Zalo của bot → chờ (tối đa 10 lần, mỗi lần 1 phút)
+    const cham = Number(await trang.evaluate(() => window.__zbLanChamCuoi || 0).catch(() => 0));
+    if (Date.now() - cham < NGUOI_DUNG_MS) {
+        if (++v.lanHoan <= 10) {
+            logger.info(`[Tự mở chat] Bạn đang dùng cửa sổ Zalo của bot — 1 phút nữa mới mở "${khoa}"`);
+            setTimeout(() => { xepHang(() => chayTuMoChat(khoa, v, cfg)).catch(() => {}); }, 60000).unref?.();
+        }
+        return;
+    }
+    const now = Date.now();
+    while (luotMo.length && now - luotMo[0] > 3600000) luotMo.shift();
+    if (luotMo.length >= (Number(ax.maxMoiGio) || 20)) {
+        logger.warn(`[Tự mở chat] Đã tự mở ${luotMo.length} lần trong 1 giờ — bỏ qua "${khoa}" (đổi giới hạn trong Cài đặt)`);
+        return;
+    }
+
+    const truocDo = await tieuDeDangMo();
+    const oMyDocs = !!(await trang.$(MY_DOCS_HEADER));
+    const hien = await trang.evaluate(() => document.visibilityState === 'visible').catch(() => false);
+    const moc = Date.now();
+    let daMo = false;
+    try {
+        daMo = await moChatTheoTen(khoa);
+        if (!daMo) return;
+        luotMo.push(moc);
+        logger.info(`[Tự mở chat] Đã mở "${khoa}" để đọc ${v.the.length ? `${v.the.length} file + ` : ''}ảnh mới (không báo "đã xem")`);
+        await nghi(2500);                                                // chờ ảnh thật thay ảnh mờ xem trước
+        const anh = (await anhMoiTrongChat(v.tu)).filter(t => !t.cuaToi).slice(-ANH_MOI_LAN_MO);   // các tin mới nhất
+        for (const t of anh) {
+            await xuLyAnh({ ...v.msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, nguoiGui: t.nguoi || v.msg.nguoiGui, content: '[Hình ảnh]' }, khoa, v.truoc, cfg);
+        }
+        let soFile = 0;
+        for (const the of v.the) {
+            if (timFileDaCo(the.ten) || await taiTuDong(the)) soFile++;
+        }
+        logger.info(`[Tự mở chat] "${khoa}": lấy ảnh của ${anh.length} tin, tải ${soFile}/${v.the.length} file`);
+        // Lúc mở có chặn được "đã xem" không. Cửa sổ bot đang ẩn thì Zalo có thể chưa gửi → không tính.
+        if (!await choChanTu(moc, 4000) && hien) ghiNhanKhongThayChan(khoa);
+    } catch (e) {
+        logger.warn(`[Tự mở chat] Lỗi khi đọc "${khoa}": ${String(e.message).split('\n')[0]}`);
+    } finally {
+        // Quay về chỗ cũ: My Documents (mặc định), hoặc đoạn chat Chủ nhân đang mở trước đó
+        if (!truocDo || await tieuDeDangMo() !== truocDo) {
+            if (oMyDocs || !truocDo) await moChatCuaToi({ im: true });
+            else await moChatTheoTen(truocDo).catch(() => false);
+        }
+    }
+}
+
+// Tên các file ảnh đã lưu (có mã tin trong tên: <giờ>_anh_<mã tin>_<n>.<đuôi>) → biết tin nào đã lấy ảnh
+function tenFileDaLuu() {
+    const ten = new Set();
+    const duyet = (dir) => {
+        let ds;
+        try { ds = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const e of ds) {
+            if (e.isDirectory()) duyet(path.join(dir, e.name));
+            else if (e.name.includes('_anh_')) ten.add(e.name);
+        }
+    };
+    duyet(FILES_DIR);
+    return [...ten];
+}
+
+/**
+ * Ảnh gửi vào My Documents lúc chat đó không mở: thanh bên chỉ ghi "Hình ảnh" → mở My Documents, tìm các tin có ảnh gửi
+ * từ `tuLuc` (id khung tin = lúc gửi) mà chưa lấy, rồi xử lý như ảnh trong khung chat. My Documents để mở luôn → lần sau
+ * tin vào thẳng khung chat.
+ */
+async function layAnhMyDocuments(msg, khoa, truoc, cfg, { tuLuc = Date.now() - 5 * 60000 } = {}) {
+    if (dangLayMyDocs) return dangLayMyDocs;
+    dangLayMyDocs = xepHang(async () => {
+        if (!await moChatCuaToi()) {
+            logger.info(`[My Documents] Chưa lấy được ảnh — dán ảnh vào trang Tài liệu (Ctrl+V) hoặc thả vào ${DROP_DIR}`);
+            return 0;
+        }
+        await nghi(2500);                                              // chờ ảnh thật thay ảnh mờ xem trước
+        const ds = await anhMoiTrongChat(tuLuc);
+        for (const t of ds) {
+            await xuLyAnh({ ...msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, content: '[Hình ảnh]' }, khoa, truoc, cfg);
+        }
+        logger.info(`[My Documents] ${ds.length ? `Lấy ảnh của ${ds.length} tin` : 'Không có ảnh mới cần đọc'}`);
+        return ds.length;
+    }).catch(e => {
+        logger.warn(`[My Documents] Lỗi khi lấy ảnh: ${e.message}`);
+        return 0;
+    }).finally(() => { dangLayMyDocs = null; });
+    return dangLayMyDocs;
+}
+
+/**
+ * Lúc bot kết nối Zalo xong: chưa mở chat nào thì mở My Documents, rồi đọc bù ảnh gửi vào đó trong 24 giờ qua mà bot
+ * chưa lấy (bot tắt / chat không mở lúc Chủ nhân gửi). Chủ nhân đang mở chat khác trong cửa sổ bot thì để yên.
+ */
+export async function docAnhMyDocumentsBoLo() {
+    const cfg = cauHinhLich();
+    if (!cfg.enabled || !cfg.ocrInlineImages) return 0;
+    if (!await moChatCuaToi({ chiKhiChuaMo: true })) return 0;
+    const ten = String(await trang.textContent(TIEU_DE_CHAT).catch(() => '') || '').trim() || 'My Documents';
+    const msg = { sender: ten, groupName: ten, nguoiGui: 'Tôi', isGroup: false, kenhCuaToi: true };
+    return layAnhMyDocuments(msg, ten, [], cfg, { tuLuc: Date.now() - 24 * 3600000 });
+}
+
 const DUOI_ANH = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/bmp': 'bmp' };
 const MIME_ANH = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', bmp: 'image/bmp' };
 const NGU_CANH_ANH_MS = 30 * 60 * 1000;
@@ -240,6 +512,11 @@ async function xuLyAnh(msg, khoa, truoc, cfg) {
     for (const [i, a] of anh.entries()) {
         const duong = path.join(thuMuc, `${Date.now()}_anh_${safeName(msg.msgId)}_${i + 1}.${DUOI_ANH[a.mime] || 'png'}`);
         fs.writeFileSync(duong, Buffer.from(a.b64, 'base64'));
+        const nguoi = msg.nguoiGui || msg.sender;
+        ghiNhanFile({
+            duong, nguon: 'anh_zalo', doanChat: khoa, nguoiGui: nguoi, baoKhiXong: !!msg.kenhCuaToi,
+            ten: `${msg.kenhCuaToi ? `Ảnh gửi vào ${khoa}` : `Ảnh từ ${nguoi}`}${anh.length > 1 ? ` (${i + 1})` : ''}.${DUOI_ANH[a.mime] || 'png'}`
+        });
         try {
             const doc = await docFile(duong, { maxMB: cfg.maxFileMB, ocrLang: cfg.ocrLang });
             if (doc.ok && doc.text.trim()) chu.push(doc.text.trim());
@@ -295,8 +572,12 @@ export function ghiNhanTin(msg) {
         themViecFile(khoa, msg, the, truoc, cfg);
     } else if (msg.soAnh && msg.kind === 'chat') {
         if (cfg.ocrInlineImages) xuLyAnh(msg, khoa, truoc, cfg).catch(e => logger.error('[Lịch] Lỗi đọc ảnh', e.message));
-    } else if (cfg.scheduleFromText) {
-        theoDoiHoiThoai(khoa, msg, ban, cfg);
+    } else if (msg.kenhCuaToi && msg.kind === 'conv' && LA_ANH.test(noiDung)) {
+        if (cfg.ocrInlineImages) layAnhMyDocuments(msg, khoa, truoc, cfg);
+    } else {
+        // Ảnh ở đoạn chat khác đang đóng (thanh bên chỉ ghi "Hình ảnh") → tự mở đoạn chat đó để đọc, nếu được phép
+        if (msg.kind === 'conv' && cfg.ocrInlineImages && LA_ANH.test(noiDung)) henTuMoChat(msg, khoa, truoc, cfg);
+        if (cfg.scheduleFromText) theoDoiHoiThoai(khoa, msg, ban, cfg);
     }
 
     const ds = tinGanDay.get(khoa) || [];
@@ -319,8 +600,15 @@ function themViecFile(khoa, msg, the, truoc, cfg) {
     logger.info(`[Lịch] Thấy file "${the.ten}"${the.dungLuong ? ` (${the.dungLuong})` : ''} từ ${msg.nguoiGui || msg.sender} — gom tin nhắn phía sau ${cfg.contextWaitSeconds}s rồi xử lý`);
 
     // Tải ngay lúc thẻ còn trong khung chat
-    if (msg.kind === 'conv') {
-        logger.info(`[Lịch] "${the.ten}" chỉ thấy ở thanh bên (đoạn chat không mở) — bot không tự tải, chỉ xét tin nhắn kèm`);
+    if (msg.kind === 'conv' && msg.kenhCuaToi && docDuocKhong(the.ten)) {
+        // File gửi vào My Documents: mở chat của chính mình rồi tải (không báo "đã xem" cho ai)
+        xepHang(async () => ((await moChatCuaToi()) ? taiTuDong(the) : false)).catch(() => {});
+    } else if (msg.kind === 'conv') {
+        if (docDuocKhong(the.ten) && henTuMoChat(msg, khoa, truoc, cfg, the)) {
+            logger.info(`[Lịch] "${the.ten}" ở đoạn chat đang đóng — bot sẽ tự mở "${khoa}" để tải (đã ẩn "đã xem")`);
+        } else {
+            logger.info(`[Lịch] "${the.ten}" chỉ thấy ở thanh bên (đoạn chat không mở) — bot không tự tải, chỉ xét tin nhắn kèm`);
+        }
     } else if (docDuocKhong(the.ten) && the.soByte <= cfg.maxFileMB * 1048576) {
         taiTuDong(the).catch(() => {});
     } else {
@@ -372,7 +660,7 @@ async function xuLyHoiThoai(khoa, ht, cfg) {
     const theoMa = new Map(viecMoCuaDoanChat(khoa).map((t, i) => [`V${i + 1}`, t]));
     const viecDaGhi = [...theoMa].map(([ma, t]) => ({ ma, tieu_de: t.title, thoi_gian: moTaDue(t.due), dia_diem: diaDiemCua(t) }));
     logger.info(`[Lịch] Gửi GLM ${hoiThoai.length} tin của đoạn chat "${khoa}" để ghép lịch${viecDaGhi.length ? ` (kèm ${viecDaGhi.length} việc đã ghi để xét đổi / huỷ)` : ''}`);
-    const kq = await trichLich({ now: new Date(), nguoiGui: ht.nguoi, nhom: khoa, laNhom: ht.laNhom, hoiThoai, viecDaGhi });
+    const kq = await trichLich({ now: new Date(), nguoiGui: ht.nguoi, nhom: khoa, laNhom: ht.laNhom, hoiThoai, viecDaGhi, ghiNho: ghiNhoNgan(khoa, 800) });
     const nguon = { nguoi_gui: ht.nguoi, nhom: ht.laNhom ? khoa : '', doan_chat: khoa, file: '', loai: 'hoi_thoai' };
     const capNhat = apDungCapNhat(kq?.cap_nhat || [], theoMa, nguon, cfg);   // trước: việc vừa đổi giờ không bị coi là việc mới
     return { ...apDungKetQua(kq, nguon, cfg), capNhat };
@@ -468,7 +756,7 @@ export async function xuLyFile(job, cfg, opts = {}) {
     }
     const coChu = !!(doc?.ok && doc.text.trim());
     const trich = coChu ? doc.text.slice(0, 1500) : '';
-    const ctx = { now: new Date(), nguoiGui: job.nguoiGui, nhom: job.nhom, laNhom: job.laNhom, truoc: job.truoc, sau: job.sau, file: job.file };
+    const ctx = { now: new Date(), nguoiGui: job.nguoiGui, nhom: job.nhom, laNhom: job.laNhom, truoc: job.truoc, sau: job.sau, file: job.file, ghiNho: ghiNhoNgan(job.khoa, 800) };
     const laFileAnh = !!duong && /\.(png|jpe?g|webp|bmp)$/i.test(duong);
     const nguon = { nguoi_gui: job.nguoiGui, nhom: job.nhom || '', doan_chat: job.khoa || '', file: ten, loai: job.laAnh || laFileAnh ? 'anh' : 'file' };
 
@@ -623,6 +911,8 @@ function quetHopFile(cfg) {
             if (i >= 0) choFile.push(job);
             continue;
         }
+        const tuJob = dangGom || (i >= 0 ? job : null);   // file thả tay khớp thẻ file đang chờ → biết đoạn chat gốc
+        ghiNhanFile({ duong: moi, nguon: 'tha_tay', doanChat: tuJob ? tuJob.khoa : '', nguoiGui: tuJob ? tuJob.nguoiGui : '', ten: name });
         if (dangGom) {
             dangGom.duong = moi;
             logger.info(`[Lịch] Nhận file thả tay "${name}" — đọc cùng tin nhắn kèm khi hết giờ chờ`);
@@ -650,4 +940,48 @@ export function khoiDongLichTuDong() {
 }
 
 // Cho test — không dùng trong bot
-export const _noiBo = { taiTuDong, layAnhTrongTin, apDungKetQua, chayViecDenHan: () => chayViecDenHan(cauHinhLich()) };
+// ---------- Cho đọc bù khoảng vắng (src/docbu.js) ----------
+export { xepHang, moChatTheoTen, tieuDeDangMo, botThaoTac };
+export const trangZalo = () => (trang && !trang.isClosed() ? trang : null);
+
+/** Lúc Chủ nhân thao tác gần nhất trong cửa sổ Zalo của bot (ms, 0 = chưa) */
+export async function lanChamCuoi() {
+    if (!trang || trang.isClosed()) return 0;
+    return Number(await trang.evaluate(() => window.__zbLanChamCuoi || 0).catch(() => 0));
+}
+
+/** Đọc ảnh của các tin trong khung chat đang mở gửi trong [tuLuc, denLuc] (mới nhất trước, tối đa `toiDa` tin) */
+export async function docAnhChatDangMo(khoa, { tuLuc, denLuc = Infinity, toiDa = 4, laNhom = false } = {}) {
+    const cfg = cauHinhLich();
+    if (!cfg.enabled || !cfg.ocrInlineImages || !trang || trang.isClosed()) return 0;
+    const ds = (await anhMoiTrongChat(tuLuc)).filter(t => !t.cuaToi && t.ts <= denLuc).slice(-toiDa);
+    const msg = { sender: khoa, groupName: khoa, isGroup: laNhom };
+    for (const t of ds) {
+        await xuLyAnh({ ...msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, nguoiGui: t.nguoi || (laNhom ? '' : khoa), content: '[Hình ảnh]' }, khoa, [], cfg);
+    }
+    return ds.length;
+}
+
+/** Tải file (thẻ file đang hiện trong khung chat đang mở) + ghi nguồn để lịch tự động xét như file vừa gửi */
+export async function taiFileChatDangMo(khoa, theFile, { nguoiGui = '', laNhom = false } = {}) {
+    const cfg = cauHinhLich();
+    const the = theTuDom(theFile);
+    if (!the || !docDuocKhong(the.ten) || the.soByte > cfg.maxFileMB * 1048576) return false;
+    if (timFileDaCo(the.ten)) return true;
+    const k = khoaTen(the.ten);
+    if (cfg.enabled && !viecCho.some(j => !j.laAnh && khoaTen(j.file.ten) === k)) {
+        daThayFile.set(k, Date.now());
+        viecCho.push({ khoa, nguoiGui, nhom: laNhom ? khoa : '', laNhom, file: the, truoc: [], sau: [], hanChay: Date.now() + cfg.contextWaitSeconds * 1000 });
+    }
+    return taiTuDong(the);
+}
+
+export const _noiBo = {
+    taiTuDong, layAnhTrongTin, apDungKetQua, chayViecDenHan: () => chayViecDenHan(cauHinhLich()),
+    moChatTheoTen, anhMoiTrongChat, tieuDeDangMo,
+    // Chờ các việc tự mở chat đang hẹn / đang chạy xong (test)
+    async choTuMoXong() {
+        while (henMo.size) await nghi(200);
+        await hangDoiChat;
+    }
+};
