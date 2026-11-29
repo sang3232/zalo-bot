@@ -3,7 +3,8 @@ import { readJson, writeJson } from './store.js';
 import { loadConfig } from './config.js';
 import { bus } from './bus.js';
 import { guiYuyuko } from './yuyuko.js';
-import { docDue, moTaDue, parseGio } from './lich.js';
+import { docDue, parseGio, khoangThoiGianViec, moTaKhoangDue } from './lich.js';
+import { suKienBiBoQua, laViecCuaToiTheoTo } from './tracnghiem.js';
 import { logger } from './logger.js';
 
 /**
@@ -37,15 +38,30 @@ export function tinhMocNhac(task, cfg = {}) {
     if (!d) return [];
     const moc = [];
     const them = (luc, nhan) => moc.push({ khoa: `${task.id}|${task.due}|${nhan}`, luc, nhan });
+    const sang = parseGio(cfg.allDayAt) || { h: 7, p: 0 };
     if (d.coGio) {
-        const truoc = [...new Set(cfg.beforeMinutes || [1440, 60, 0])].filter(p => Number.isInteger(p) && p >= 0).sort((a, b) => b - a);
+        // Việc tự đặt mốc nhắc riêng (vd việc ôn của Góc ôn thi chỉ nhắc đúng giờ: source.nhacTruoc = [0])
+        const goc = Array.isArray(task.source?.nhacTruoc) ? task.source.nhacTruoc : (cfg.beforeMinutes || [1440, 60, 0]);
+        const truoc = [...new Set(goc)].filter(p => Number.isInteger(p) && p >= 0).sort((a, b) => b - a);
         for (const p of truoc) them(d.date.getTime() - p * 60000, nhanNhac(p));
     } else {
         const t = d.date;
         const toi = parseGio(cfg.allDayEveningBefore) || { h: 20, p: 0 };
-        const sang = parseGio(cfg.allDayAt) || { h: 7, p: 0 };
         them(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1, toi.h, toi.p).getTime(), 'ngày mai');
         them(new Date(t.getFullYear(), t.getMonth(), t.getDate(), sang.h, sang.p).getTime(), 'hôm nay');
+    }
+    const k = khoangThoiGianViec(task);
+    if (k?.nhieuNgay) {
+        const startDay = new Date(d.date.getFullYear(), d.date.getMonth(), d.date.getDate());
+        const dEnd = docDue(k.dueDayEnd);
+        if (dEnd) {
+            const endDay = new Date(dEnd.date.getFullYear(), dEnd.date.getMonth(), dEnd.date.getDate());
+            const soNgay = Math.min(30, Math.round((endDay.getTime() - startDay.getTime()) / 86400000));
+            for (let i = 1; i <= soNgay; i++) {
+                const dt = new Date(startDay.getFullYear(), startDay.getMonth(), startDay.getDate() + i, sang.h, sang.p);
+                them(dt.getTime(), `ngày ${i + 1}`);
+            }
+        }
     }
     return moc;
 }
@@ -62,7 +78,8 @@ export function layNhacDenHan(tasks, daNhac, now = new Date(), cfg = {}) {
     const boLo = [];
     const nowMs = now.getTime();
     for (const task of tasks) {
-        if (!task || task.status === 'done' || task.source?.type === 'alert') continue;
+        if (!task || task.status === 'done' || task.source?.type === 'alert' || task.source?.type === 'holiday') continue;
+        if (suKienBiBoQua(task.title) || !laViecCuaToiTheoTo(`${task.title} ${task.note || ''}`)) continue;
         const tu = Date.parse(task.updatedAt || task.createdAt || '') || 0;
         for (const nhac of tinhMocNhac(task, cfg)) {
             if (nhac.luc > nowMs || daNhac.has(nhac.khoa) || nhac.luc < tu - GRACE_MS) continue;
@@ -74,24 +91,27 @@ export function layNhacDenHan(tasks, daNhac, now = new Date(), cfg = {}) {
 }
 
 export function loiNhac(task, nhan) {
-    const khi = moTaDue(task.due);
+    const khi = moTaKhoangDue(task);
     if (nhan === 'đến giờ') return `Chủ nhân ơi, đến giờ rồi: ${task.title} (${khi})!`;
     if (nhan === 'hôm nay') return `Chủ nhân ơi, hôm nay có: ${task.title}!`;
     if (nhan === 'ngày mai') return `Chủ nhân ơi, ngày mai có: ${task.title}!`;
+    if (/^ngày \d+$/.test(nhan)) return `Chủ nhân ơi, hôm nay là ${nhan} của: ${task.title} (${khi})!`;
     return `Chủ nhân ơi, ${nhan} nữa là: ${task.title} (${khi})!`;
 }
 
 function guiNhac({ task, nhac, treMs }, cfg) {
     const tre = treMs > 5 * 60000 ? ` (nhắc trễ ${Math.round(treMs / 60000)} phút vì bot tắt)` : '';
+    const parent = task.parentId ? listTasks().find(x => x.id === task.parentId) : null;
+    const parentInfo = parent ? ` (thuộc: ${parent.title})` : '';
     bus.emit('notice', {
         kind: 'reminder',
         title: `⏰ Nhắc lịch — ${nhac.nhan}${tre}`,
-        body: `${task.title} · ${moTaDue(task.due)}`,
+        body: `${task.title}${parentInfo} · ${moTaKhoangDue(task)}`,
         taskId: task.id,
         at: Date.now()
     });
-    if (cfg.yuyuko !== false) guiYuyuko('nhac', { noi_dung: loiNhac(task, nhac.nhan) });
-    logger.info(`[Nhắc] ⏰ "${task.title}" (${nhac.nhan})${tre}`);
+    if (cfg.yuyuko !== false) guiYuyuko('nhac', { noi_dung: `${loiNhac(task, nhac.nhan)}${parent ? ` [Việc lớn: ${parent.title}]` : ''}` });
+    logger.info(`[Nhắc] ⏰ "${task.title}"${parentInfo} (${nhac.nhan})${tre}`);
 }
 
 let dongHo = null;

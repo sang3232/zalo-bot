@@ -62,6 +62,10 @@
     "skipTrivial": true,
     "contextMessages": 6,
     "contextMinutes": 30,
+    "budget": {
+      "dailyUsd": 0.5,
+      "monthlyUsd": 5
+    },
     "uuTienRe": true,
     "khongLuuDuLieu": true
   },
@@ -74,7 +78,8 @@
     "maxDocChars": 12000,
     "maxPerHour": 40,
     "mergeDuplicates": true,
-    "mergeMinConfidence": 0.8
+    "mergeMinConfidence": 0.8,
+    "defaultSubtaskMode": "auto"
   },
   "chatMemory": {
     "enabled": true,
@@ -92,6 +97,7 @@
     "messagesBefore": 6,
     "messagesAfter": 6,
     "maxFileMB": 20,
+    "maxMediaMB": 5,
     "maxFileChars": 60000,
     "minConfidence": 0.6,
     "scheduleFromText": true,
@@ -102,8 +108,9 @@
     "conversationMaxMessages": 25,
     "ocrInlineImages": true,
     "maxImagesPerHour": 60,
-    "ocrLang": "en",
-    "visionFallback": true
+    "ocrLang": "vi",
+    "visionFallback": true,
+    "jokeFilter": "balanced"
   },
   "reminders": {
     "enabled": true,
@@ -120,12 +127,19 @@
     "giuNgay": 365
   },
   "camDoc": [],
+  "vietTatTruong": {},
   "troLy": {
     "enabled": true,
     "model": "z-ai/glm-5.3-flash",
     "maxBuoc": 8,
-    "maxChiPhiMoiCau": 0.02,
-    "thoiGianToiDaGiay": 120
+    "maxChiPhiMoiCau": 0.03,
+    "thoiGianToiDaGiay": 120,
+    "web": {
+      "enabled": true,
+      "engine": "parallel",
+      "toiDaMoiNgay": 30,
+      "maxKetQua": 5
+    }
   },
   "khoFile": {
     "enabled": true,
@@ -149,6 +163,7 @@
     "anSoanTin": true,
     "tuMoChat": false,
     "docBu": true,
+    "docDuTinBiCat": true,
     "maxMoiGio": 20,
     "khongTuMo": [],
     "docBuGioiHan": {
@@ -159,8 +174,66 @@
       "fileMoiChat": 0
     }
   },
+  "tietKiem": {
+    "tatGpu": true,
+    "taiLaiTrang": true,
+    "taiLaiKhiMB": 500,
+    "taiLaiSauGio": 20,
+    "gioVang": [2, 5]
+  },
   "canhBaoLuaDao": {
     "enabled": true,
     "yuyuko": true
+  },
+  "ngayLe": {
+    "enabled": true,
+    "quocGia": "VN",
+    "tinhThanh": "",
+    "tuDongThem": true,
+    "nhomLe": [
+      "chinh_thuc",
+      "truyen_thong"
+    ]
+  },
+  "tuDongXoaSuKienKetThuc": {
+    "enabled": true,
+    "demQuaPhut": 0,
+    "thoiLuongMacDinhPhut": 60,
+    "xoaKhiTinNhanBaoKetThuc": true,
+    "xoaKhiQuaGio": true,
+    "baoYuyuko": true,
+    "xoaNgayLe": false
+  },
+  "localAi": {
+    "enabled": false,
+    "model": "bonsai-2.5-27b",
+    "binPath": "D:\\llm\\prismml-b12232-cuda13.3\\llama-server.exe",
+    "modelPath": "D:\\llm\\models\\Ternary-Bonsai-2.5-27B-GGUF\\Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+    "mmprojPath": "",
+    "port": 18085,
+    "ctxSize": 32768,
+    "threads": 6,
+    "reasoningEffort": "medium",
+    "mtp": true,
+    "priority": "below_normal",
+    "idleUnloadPhut": 12,
+    "delayGiuaLuotBuMs": 1500,
+    "openrouterKhiDung": "khan_cap",
+    "troLyOpenRouterFallback": true,
+    "chanKhiChoiGame": true,
+    "hoiSauGameGiay": 75,
+    "chanKhiMatSac": true,
+    "hoiSauCamSacGiay": 20,
+    "chanKhiTietKiemPin": true,
+    "pinToiThieuPct": 20,
+    "chanKhiAppNang": true,
+    "vramTrongToiThieuMB": 11000,
+    "nguongGpuAppMB": 1500,
+    "chanKhiHopVideo": true,
+    "nhietDoGpuToiDa": 83,
+    "nhietDoHoiPhuc": 73,
+    "nguDemKhongChay": true,
+    "chanKhiKhoaManHinh": true,
+    "tamDungThuCong": false
   }
 }

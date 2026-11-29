@@ -90,6 +90,23 @@ try {
     test('Thẻ file: tên đầy đủ từ thuộc tính title + dung lượng', m[0]?.file, { ten: TEN_FILE, dungLuong: '1.2 MB' });
     test('Thẻ file: nội dung không lẫn "Đã có trên Cloud" / "Nhấn để xem trước"', m[0]?.content, `${TEN_FILE}\n1.2 MB`);
 
+    // --- Tin trả lời (trích dẫn) ---
+    m = await sau(() => page.evaluate(() => themTin({ ten: 'Hùng', chu: 'Cô ơi mấy giờ ạ',
+        quote: { nguoi: 'Cô Lan', chu: 'Mai 8h họp phụ huynh', cliMsgId: '1794300000000', dom: 'khoi' } })));
+    test('Tin trả lời: nội dung chỉ còn chữ của tin trả lời (bỏ khối trích dẫn)', m[0]?.content, 'Cô ơi mấy giờ ạ');
+    test('Tin trả lời: biết đang trả lời ai, chữ gì, mã tin gốc', m[0]?.traLoi,
+        { nguoi: 'Cô Lan', chu: 'Mai 8h họp phụ huynh', maZalo: '1794300000000', luc: 1794300000000 });
+    m = await sau(() => page.evaluate(() => themTin({ ten: 'Hùng', chu: 'Dạ em hiểu rồi',
+        quote: { nguoi: 'Cô Lan', chu: 'Nhớ mang sổ liên lạc', dom: 'chu' } })));
+    test('Tin trả lời: không có khối "quote" mà chữ trích nằm đầu bubble → vẫn bỏ được', m[0]?.content, 'Dạ em hiểu rồi');
+    test('Tin trả lời: không có mã tin gốc vẫn giữ người + chữ', [m[0]?.traLoi?.nguoi, m[0]?.traLoi?.chu, m[0]?.traLoi?.maZalo], ['Cô Lan', 'Nhớ mang sổ liên lạc', undefined]);
+    m = await sau(() => page.evaluate(() => themTin({ ten: 'Hùng', chu: 'Chỉ có khối trích, không dữ liệu React',
+        quote: { nguoi: 'Cô Lan', chu: 'Tin gốc', dom: 'khoi', react: false } })));
+    test('Tin trả lời: chỉ có khối trích dẫn trên bubble → đọc người + chữ từ khối', [m[0]?.content, m[0]?.traLoi?.nguoi, m[0]?.traLoi?.chu],
+        ['Chỉ có khối trích, không dữ liệu React', 'Cô Lan', 'Tin gốc']);
+    m = await sau(() => page.evaluate(() => themTin({ ten: 'Hùng', chu: 'Tin thường' })));
+    test('Tin thường: không có traLoi', m[0] && !('traLoi' in m[0]), true);
+
     let idAnh = '';
     m = await sau(async () => { idAnh = await page.evaluate(() => themTin({ ten: 'Hùng', anh: 1 })); });
     test('Tin ảnh: không có chữ vẫn báo "[Hình ảnh]" kèm số ảnh', [m[0]?.content, m[0]?.soAnh, m[0]?.msgId], ['[Hình ảnh]', 1, idAnh]);
@@ -196,6 +213,14 @@ try {
     m = await sau(() => page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Tin nhắn đã được thu hồi' })), 900);
     test('Thanh bên: dòng xem trước đổi thành "đã thu hồi" → báo kèm chữ của tin trước đó', thuHoi.slice(1).map(e => [e.chat, e.nguoi, e.xemTruoc, e.msgId]), [['Mẹ', 'Mẹ', 'Con nhớ mua sữa nhé', '']]);
     test('… không thành tin mới', m.length, 0);
+    thuHoi.length = 0;
+    await sau(() => page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Con nhớ khoá cửa cẩn thận nha' })), 900);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Tin nhắn đã được…' })), 900);
+    test('Thanh bên: thu hồi bị Zalo cắt "…" ("Tin nhắn đã được…") → vẫn báo thu hồi + không báo tin mới',
+        [m.length, thuHoi.map(e => [e.chat, e.nguoi, e.xemTruoc, e.live])],
+        [0, [['Mẹ', 'Mẹ', 'Con nhớ khoá cửa cẩn thận nha', true]]]);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Tin nhắn đã được gửi qua email rồi' })), 900);
+    test('Thanh bên: tin thật bắt đầu bằng "Tin nhắn đã được gửi…" vẫn nhận như tin mới', m.map(x => x.content), ['Tin nhắn đã được gửi qua email rồi']);
     const khungDoc = await page.evaluate(() => window.__zaloBotDocKhungChat());
     test('Đọc khung chat (cho đọc bù): có mã tin + giờ gửi, tin đã thu hồi được đánh dấu',
         [khungDoc.length > 5, khungDoc.every(x => /^bb_msg_id_/.test(x.msgId) && x.guiLuc > 0), khungDoc.find(x => x.msgId === idSeThuHoi)?.thuHoi], [true, true, true]);
@@ -207,6 +232,14 @@ try {
     const daLuu = fs.readdirSync(path.join(process.env.ZALOBOT_DATA_DIR, 'files'), { recursive: true }).some(f => String(f).endsWith('Lịch thi học kỳ 1 (bản cuối).pdf'));
     test('Tải file: lưu trong data/files/<ngày>/', daLuu, true);
     test('Tải file: thẻ không có trong khung chat → false', await _noiBo.taiTuDong({ ten: 'khong_co.pdf' }), false);
+    // Thẻ trong khung chat ghi dung lượng quá giới hạn → không bấm tải (17/11: tự mở chat đã tải lỡ video 300 MB)
+    await page.evaluate(() => themTin({ ten: 'Hùng', file: { ten: 'Video lớp 10.mp4', size: '300.62 MB' } }));
+    await page.evaluate(() => themTin({ ten: 'Hùng', file: { ten: 'Báo cáo nặng.docx', size: '68.2 MB' } }));
+    await nghi(300);
+    const soFileTruoc = fs.readdirSync(path.join(process.env.ZALOBOT_DATA_DIR, 'files'), { recursive: true }).length;
+    test('Tải file: video 300 MB (chưa biết dung lượng trước, đọc trên thẻ) → không tải', await _noiBo.taiTuDong({ ten: 'Video lớp 10.mp4' }), false);
+    test('Tải file: docx 68 MB > 20 MB → không tải', await _noiBo.taiTuDong({ ten: 'Báo cáo nặng.docx', soByte: 0 }), false);
+    test('… không có file nào được lưu thêm', fs.readdirSync(path.join(process.env.ZALOBOT_DATA_DIR, 'files'), { recursive: true }).length, soFileTruoc);
 
     const anh = await _noiBo.layAnhTrongTin(idAnh);
     test('Lấy ảnh blob: 1 ảnh PNG', [anh.length, anh[0]?.mime, Buffer.from(anh[0]?.b64 || '', 'base64').subarray(1, 4).toString()], [1, 'image/png', 'PNG']);
@@ -278,6 +311,7 @@ try {
     await xemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Hình ảnh' });
     await _noiBo.choTuMoXong();
     test('Đang mở đoạn chat khác → tự mở xong quay lại đoạn chat đó', await tieuDe(), 'Mẹ');
+    for (let i = 0; i < 20 && (await daXem()).loi < (await daXem()).gui; i++) await nghi(100);   // lỗi fetch về trang chậm hơn một nhịp
     test('… "đã xem" của cả hai lần mở đều bị chặn', [(await daXem()).gui, (await daXem()).loi], [3, 3]);
 
     // Mở chat mà Zalo không gửi "đã xem" nào (tin đã đọc trên điện thoại / Zalo đổi cách gửi)
@@ -370,6 +404,115 @@ try {
     test('… ghi lại lần đọc bù cho trợ lý / bản tin', kho.docBuTrong(VANG_TU, VANG_DEN)[0]?.soTin, 9);
     const kqBu2 = await docBuKhoangVang({ tu: VANG_TU, den: VANG_DEN });
     test('Đọc bù lần nữa → không chép trùng', kqBu2?.soTin, 0);
+
+    // Kho đang giữ bản bị cắt "…" (thanh bên / log cũ) của một tin trong khoảng → đọc bù thay bằng bản đủ
+    const DU_8 = 'Đọc bù 8: tối nay họp nhóm lúc 8 giờ ở thư viện tầng 2, mang laptop';
+    await page.evaluate(({ tu, chu }) => {
+        const ls = lichSuCu['Lớp 12A'];
+        ls.splice(ls.findIndex(o => o.chu === 'Đọc bù 6') + 1, 0, { ten: 'Hùng', dName: 'Hùng', chu, guiLuc: tu + 85 * 60000 });
+    }, { tu: VANG_TU, chu: DU_8 });
+    const maCat8 = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Hùng', content: 'Đọc bù 8: tối nay họp nhóm…', kind: 'conv', guiLuc: VANG_TU + 85 * 60000 });
+    const kqBu3 = await docBuKhoangVang({ tu: VANG_TU, den: VANG_DEN });
+    test('Đọc bù: tin trong kho bị cắt "…" → thay bằng bản đủ, không chép thêm',
+        [kqBu3?.soTin, kqBu3?.soSua, kho.layTin(maCat8)?.noiDung, kho.layTin(maCat8)?.biCat, kho.timTin({ tuKhoa: 'thu vien tang 2' }).tong], [0, 1, DU_8, false, 1]);
+
+    // --- Đọc đủ tin bị cắt ở đoạn chat đang đóng (docdu.js + pipeline.js) ---
+    const { handleMessage } = await import('../src/pipeline.js');
+    const { _noiBo: docDuNoiBo, docDuTinKho } = await import('../src/docdu.js');
+    const { xuLyThuHoi } = await import('../src/thuhoi.js');
+    const { getHistory } = await import('../src/history.js');
+    docDuNoiBo.datGop(300);
+    const DAI = 'Cả lớp chú ý: thứ 6 tuần này kiểm tra 1 tiết môn Sử, ôn từ bài 5 đến bài 9, mang theo bút chì và máy tính cầm tay';
+    await page.evaluate((chu) => { tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', dName: 'Cô Lan', chu }]; window.__zbLanChamCuoi = 0; }, DAI);
+    const chanTruocDu = trangThaiAnDaXem().tong;
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Cả lớp chú ý: thứ 6 tuần này kiểm…' })), 900);
+    test('Thanh bên: dòng xem trước bị cắt → tin "conv" kết thúc "…"', m.map(x => [x.kind, x.content.endsWith('…')]), [['conv', true]]);
+    const t0 = Date.now();
+    await handleMessage(m[0]);
+    const daDu = kho.timTin({ doanChat: 'Lớp 12A', tuKhoa: 'but chi may tinh cam tay' }).tin;
+    test('Đọc đủ: pipeline chờ bot mở chat → kho có bản đủ, hết dấu bị cắt', [daDu.length, daDu[0]?.noiDung, daDu[0]?.biCat, daDu[0]?.nguon], [1, DAI, false, 'zalo']);
+    test('… chờ không quá lâu', Date.now() - t0 < 15000, true);
+    await _noiBo.choTuMoXong();   // bot quay về chỗ cũ sau khi đã trả bản đủ
+    test('… "đã xem" khi mở bị chặn, xong quay lại đoạn chat đang mở', [trangThaiAnDaXem().tong > chanTruocDu, await tieuDe()], [true, 'Mẹ']);
+
+    // Tin cũ trong kho còn bị cắt → trợ lý (lệnh doc_du_tin) lấy bản đủ
+    const DAI2 = 'Nhắc lại: nộp bản thảo dự án trước 21 giờ thứ 5, gửi file Word qua email của cô';
+    await page.evaluate((chu) => { tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', dName: 'Cô Lan', chu }]; }, DAI2);
+    const maCu = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Cô Lan', content: 'Nhắc lại: nộp bản thảo dự án…', kind: 'conv', guiLuc: Date.now() });
+    const kqTL = await docDuTinKho(maCu, { choMs: 15000 });
+    test('Trợ lý đọc đủ tin cũ bị cắt', [kqTL.ok, kqTL.noiDung, kho.layTin(maCu).biCat], [true, DAI2, false]);
+    await _noiBo.choTuMoXong();
+
+    // Tin bị cắt vừa gửi tới ở thanh bên rồi bị thu hồi ngay trong lúc chờ đọc đủ → huỷ chờ, không mở chat, không AI/báo động, giữ bản cắt + thu hồi
+    docDuNoiBo.datGop(1500);
+    thuHoi.length = 0;
+    const moTruocTH = (await daXem()).mo;
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Lịch đổi tiết ngoại khóa sáng mai các…' })), 900);
+    const tThuHoi0 = Date.now();
+    const choPipelineTH = handleMessage(m[0]);
+    await nghi(120);
+    await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Tin nhắn đã được thu hồi' })), 900);
+    const kqTH = thuHoi.length ? xuLyThuHoi(thuHoi.at(-1)) : { tin: [] };
+    const qdTH = await choPipelineTH;
+    const matMs = Date.now() - tThuHoi0;
+    await nghi(500);   // đợi qua gopMs còn lại nếu timer chưa huỷ → xác minh docdu không mở chat
+    const tinCatTH = kho.timTin({ doanChat: 'Lớp 12A', tuKhoa: 'lich doi tiet ngoai khoa' }).tin[0];
+    const histTH = getHistory().messages.find(x => x.content === 'Lịch đổi tiết ngoại khóa sáng mai các…');
+    const kqDocLaiTH = await docDuTinKho(tinCatTH?.ma);
+    test('Tin bị cắt + thu hồi lúc đang chờ: huỷ đọc đủ sớm, không mở chat, không báo động',
+        [kqTH.tin.length, qdTH.recalled, qdTH.alerted, matMs < 1600, (await daXem()).mo - moTruocTH],
+        [1, true, false, true, 0]);
+    test('… giữ nguyên bản cắt kèm dấu thu hồi trong kho + lịch sử; docDuTinKho từ chối ngay',
+        [tinCatTH?.biCat, !!tinCatTH?.thuHoiLuc, !!histTH?.thuHoi, kqDocLaiTH.ok, !!kqDocLaiTH.daThuHoi, (await daXem()).mo - moTruocTH],
+        [true, true, true, false, true, 0]);
+    docDuNoiBo.datGop(300);
+
+    // Tin trả lời bị cắt: trong khung chat chữ trích dẫn đứng TRƯỚC (listener không tách được) → vẫn khớp, bản đủ bỏ phần trích
+    const TL_DU = '@Hùng mai 7 giờ tập trung ở cổng trường nhé, nhớ mang áo đồng phục';
+    await page.evaluate((chu) => {
+        tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', dName: 'Cô Lan', chu, quote: { nguoi: 'Hùng', chu: 'Cô ơi mai mấy giờ ạ', dom: 'chu', react: false } }];
+    }, TL_DU);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: '@Hùng mai 7 giờ tập trung ở cổng…' })), 900);
+    await handleMessage(m[0]);
+    await _noiBo.choTuMoXong();
+    const tlDu = kho.timTin({ doanChat: 'Lớp 12A', tuKhoa: 'ao dong phuc' }).tin[0];
+    test('Đọc đủ tin trả lời: chữ trích dẫn đứng trước vẫn khớp, bản đủ chỉ là chữ tin trả lời', [tlDu?.noiDung, tlDu?.biCat], [TL_DU, false]);
+
+    // Quét lại: các tin bị cắt chưa có bản đủ (vd lúc tới đã hết lượt mở) → MỘT lần mở sửa hết tin của đoạn chat đó
+    const { quetLaiTinBiCat } = await import('../src/docdu.js');
+    const Q1 = 'Quét lại 1: chiều nay 3 giờ họp ban cán sự tại phòng Đoàn, lớp trưởng nhớ mang sổ';
+    const Q2 = 'Quét lại 2: hạn nộp tiền quỹ lớp là thứ 6, mỗi bạn 50 nghìn, nộp cho thủ quỹ';
+    await page.evaluate(([a, b]) => { tinCho['Lớp 12A'] = [{ ten: 'Cô Lan', dName: 'Cô Lan', chu: a }, { ten: 'Hùng', dName: 'Hùng', chu: b }]; window.__zbLanChamCuoi = 0; }, [Q1, Q2]);
+    const maQ1 = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Cô Lan', content: 'Quét lại 1: chiều nay 3 giờ họp ban…', kind: 'conv', guiLuc: Date.now() - 60000 });
+    const maQ2 = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Hùng', content: 'Quét lại 2: hạn nộp tiền quỹ lớp là…', kind: 'conv', guiLuc: Date.now() - 30000 });
+    const moTruocQ = (await daXem()).mo;
+    const kqQ = await quetLaiTinBiCat();
+    await _noiBo.choTuMoXong();
+    // mo đếm cả lần bấm quay về chat cũ: 1 lần mở + 1 lần quay về = 2
+    test('Quét lại tin bị cắt: một lần mở, sửa cả 2 tin', [kqQ.chat, kho.layTin(maQ1).noiDung, kho.layTin(maQ2).noiDung, (await daXem()).mo - moTruocQ], ['Lớp 12A', Q1, Q2, 2]);
+    test('Quét lại: không còn tin bị cắt nào → không mở chat', [(await quetLaiTinBiCat()).lyDo, (await daXem()).mo - moTruocQ], ['không còn tin bị cắt cần đọc lại', 2]);
+    // Mở chat vì một tin mới bị cắt → sửa kèm tin bị cắt cũ hơn của cùng chat đang có trong khung
+    const K_CU = 'Sửa kèm: tin cũ bị cắt từ trước về lịch trực nhật tuần sau của tổ 3';
+    const K_MOI = 'Sửa kèm: tin mới nhắc cả lớp đọc trước bài 12 trang 45 sách giáo khoa';
+    await page.evaluate(([a, b]) => { tinCho['Lớp 12A'] = [{ ten: 'Hùng', dName: 'Hùng', chu: a }, { ten: 'Cô Lan', dName: 'Cô Lan', chu: b }]; }, [K_CU, K_MOI]);
+    const maKCu = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Hùng', content: 'Sửa kèm: tin cũ bị cắt từ trước về…', kind: 'conv', guiLuc: Date.now() - 1000 });
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Sửa kèm: tin mới nhắc cả lớp đọc trước…' })), 900);
+    await handleMessage(m[0]);
+    await _noiBo.choTuMoXong();
+    test('Đọc đủ: sửa kèm tin bị cắt cũ hơn của cùng chat (không tốn thêm lượt mở)',
+        [kho.layTin(maKCu).noiDung, kho.timTin({ doanChat: 'Lớp 12A', tuKhoa: 'sach giao khoa' }).tin[0]?.noiDung], [K_CU, K_MOI]);
+
+    await page.evaluate(() => { window.__zbLanChamCuoi = Date.now(); });
+    kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Cô Lan', content: 'Một tin khác bị cắt…', kind: 'conv', guiLuc: Date.now() });
+    test('Quét lại: Chủ nhân đang dùng cửa sổ bot → không mở', (await quetLaiTinBiCat()).lyDo, 'Chủ nhân đang dùng cửa sổ Zalo của bot');
+    await page.evaluate(() => { window.__zbLanChamCuoi = 0; });
+
+    // Công tắc tắt → không mở chat, xử lý bằng bản bị cắt
+    ghiConfig({ docDuTinBiCat: false });
+    const mo2 = (await daXem()).mo;
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Thông báo mới về lịch học bù vào…' })), 900);
+    await handleMessage(m[0]);
+    test('Công tắc "Đọc đủ tin bị cắt" tắt → không mở chat', [(await daXem()).mo, kho.timTin({ tuKhoa: 'lich hoc bu vao' }).tin[0]?.biCat], [mo2, true]);
 } finally {
     await browser.close();
 }

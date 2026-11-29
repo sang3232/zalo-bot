@@ -9,13 +9,22 @@ import { batDauNhacLich } from './reminders.js';
 import { khoiDongSoanViec } from './soanviec.js';
 import { khoiDongGhiNho } from './ghinho.js';
 import { khoiDongKho, batDauPhien, ketThucPhien } from './kho.js';
+import { nhapTuAppLog } from './aiusage.js';
 import { khoiDongKhoFile } from './khofile.js';
 import { khoiDongBanTin } from './bantin.js';
+import { khoiDongDOMWatchdog, dungDOMWatchdog, layBaoCaoDOMWatchdog } from './domwatchdog.js';
+import { khoiDongNgayLe } from './ngayle.js';
+import { khoiDongTuDongXoaSuKien } from './sukien.js';
+import { khoiDongOnThi } from './onthi.js';
+import { khoiDongDonLoiNhac } from './tracnghiem.js';
 import { loadConfig } from './filter.js';
 import { handleMessage } from './pipeline.js';
 import { xuLyThuHoi } from './thuhoi.js';
 import { docBuSauKhiVang } from './docbu.js';
+import { khoiDongQuetLai } from './docdu.js';
+import { ganTrangTietKiem } from './tietkiem.js';
 import { getAiStatus } from './ai.js';
+import { khoiDongLocalAi, dungLocalAi } from './localai.js';
 import { startServer } from './server.js';
 import { bus } from './bus.js';
 import { logger } from './logger.js';
@@ -51,7 +60,7 @@ const HEARTBEAT_TIMEOUT_MS = 15000;
 
 const botStatus = { state: 'starting', detail: '', since: Date.now() };
 function setBotStatus(state, detail = '') {
-    Object.assign(botStatus, { state, detail, since: Date.now() });
+    Object.assign(botStatus, { state, detail, since: Date.now(), domHealth: layBaoCaoDOMWatchdog() });
     bus.emit('status', { ...botStatus });
 }
 
@@ -74,14 +83,19 @@ async function main() {
     let shuttingDown = false;
 
     // FIX: Đăng ký ngay từ đầu (Ctrl+C trong lúc chờ quét QR / đang reconnect vẫn đóng trình duyệt an toàn)
-    process.on('SIGINT', async () => {
+    const thoatAnToan = async (tinHieu) => {
+        if (shuttingDown) return;
         shuttingDown = true;
-        logger.info('Đang đóng trình duyệt và dừng bot an toàn...');
+        logger.info(`Đang đóng trình duyệt và dừng bot an toàn (${tinHieu})...`);
         ketThucPhien('tắt bot');
+        await dungLocalAi().catch(() => {});
         await teardown();
         process.exit(0);
-    });
-    process.on('exit', () => ketThucPhien('bot thoát'));
+    };
+    process.on('SIGINT', () => { thoatAnToan('SIGINT'); });
+    process.on('SIGTERM', () => { thoatAnToan('SIGTERM'); });
+    process.on('SIGHUP', () => { thoatAnToan('SIGHUP'); });
+    process.on('exit', () => { ketThucPhien('bot thoát'); });
 
     // FIX: Bắt lỗi unhandled để bot không chết yên lặng
     process.on('unhandledRejection', (reason) => {
@@ -115,8 +129,10 @@ async function main() {
     // Kho tin nhắn lâu dài (lần đầu nạp tin cũ từ lịch sử + log) — trợ lý tra cứu tin theo khoảng thời gian
     try {
         khoiDongKho({ giuNgay: config.kho?.giuNgay });
+        nhapTuAppLog();
         khoiDongKhoFile();
         khoiDongBanTin();
+        await khoiDongLocalAi();
     } catch (e) {
         logger.error('[Kho] Không mở được kho tin nhắn — bot vẫn chạy, trợ lý không tra được tin', e.message);
     }
@@ -126,6 +142,14 @@ async function main() {
     khoiDongLichTuDong();
     khoiDongSoanViec();   // soạn chi tiết cho công việc tạo từ Zalo (việc cần làm, nguồn, thông tin từ tài liệu, gộp việc trùng)
     khoiDongGhiNho();     // sổ ghi nhớ từng đoạn chat (tóm tắt, việc đang mở, lưu ý khi xét tin khẩn)
+    khoiDongNgayLe();     // tự thêm các ngày lễ trong năm vào lịch theo vị trí của bạn (làm gợi ý cho AI)
+    khoiDongTuDongXoaSuKien(); // tự động quét và xoá sự kiện đã kết thúc
+    try {
+        khoiDongOnThi();       // Góc ôn thi: nhắc ôn nhanh, dọn câu hỏi / việc ôn sau hôm thi
+        khoiDongDonLoiNhac();  // lời nhắc từ câu hỏi nhanh hết hạn thì xoá khỏi hồ sơ (sự kiện đã qua, sang năm học mới)
+    } catch (e) {
+        logger.error('[Ôn thi] Không khởi động được', e.message);
+    }
 
     if (uiOnly) {
         setBotStatus('ui-only', 'Chạy với --ui-only: không mở Zalo Web');
@@ -135,6 +159,7 @@ async function main() {
 
     // Đóng phiên trình duyệt hiện tại và vô hiệu hóa mọi handler của nó
     async function teardown() {
+        dungDOMWatchdog();
         ketThucPhien('mất kết nối Zalo');
         generation++;
         clearInterval(heartbeatTimer);
@@ -229,6 +254,8 @@ async function main() {
             await startMessageListener(page, handleMessage, { onThuHoi: xuLyThuHoi });
             watchSession(page);
             ganTrang(page);   // file tải về trong trình duyệt của bot → lịch tự động
+            ganTrangTietKiem(page).catch(() => {});   // đồng hồ dữ liệu + tải lại trang khi phình to (src/tietkiem.js)
+            khoiDongDOMWatchdog(page);
 
             // Reset retry count khi kết nối thành công
             retryCount = 0;
@@ -239,6 +266,8 @@ async function main() {
             setTimeout(() => { docAnhMyDocumentsBoLo().catch(() => {}); }, 3000);
             // Bot vừa vắng → mở các đoạn chat có tin trong khoảng vắng, đọc bù vào kho (src/docbu.js)
             docBuSauKhiVang(vang);
+            // Tin bị cắt chưa có bản đủ (hết lượt mở, khớp hỏng...) → 5 phút quét lại một lần (src/docdu.js)
+            khoiDongQuetLai();
             return true;
         } catch (err) {
             if (shuttingDown) return false;   // Ctrl+C lúc đang chờ QR / đang kết nối: trình duyệt bị đóng có chủ đích

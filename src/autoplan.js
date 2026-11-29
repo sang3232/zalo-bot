@@ -4,30 +4,40 @@ import crypto from 'crypto';
 import { logger } from './logger.js';
 import { loadConfig } from './config.js';
 import { DATA_DIR } from './store.js';
-import { createTask, listTasks, updateTask } from './tasks.js';
+import { createTask, listTasks, updateTask, deleteTask } from './tasks.js';
 import { bus } from './bus.js';
 import { timTheFile, theTuDom } from './filecard.js';
 import { timMocThoiGian, nenGuiGLM } from './dates.js';
-import { docFile, docDuocKhong } from './docs.js';
-import { ghiNhan as ghiNhanFile } from './khofile.js';
+import { docFile, docDuocKhong, luuDuocKhong } from './docs.js';
+import { ghiNhan as ghiNhanFile, timFileGiong } from './khofile.js';
+import { congDuLieu } from './tietkiem.js';
+import { laFileNhayCam } from './bimat.js';
 import { danhGiaFile, trichLich } from './planner.js';
-import { chuanHoa, khoaTrung, giongViec, moTaDue, docDue } from './lich.js';
+import {
+    chuanHoa, khoaTrung, giongViec, moTaDue, docDue,
+    khoangThoiGianViec, cungHanDongTienHoacNop, coNhanConKhacNhau, moTaKhoangDue
+} from './lich.js';
+import { chuanHoaVanBan } from './ngunghia.js';
+import { xuLyManhMoi, danhDauDaTaoViec } from './manhmoi.js';
 import { guiYuyuko } from './yuyuko.js';
-import { ghiNhoNgan } from './ghinho.js';
+import { ghiNhoNgan, layGhiNho } from './ghinho.js';
+import { phanTichTinHieuDua, phanTichFileDua } from './tinhieudua.js';
+import { listHoSo } from './hoso.js';
 import { coTheTuMo, choChanTu, ghiNhanKhongThayChan } from './andaxem.js';
 import { chuanTenChat } from './camdoc.js';
+import { nenTamHoanNen, dangKyXaHangDoi } from './localai.js';
 
 /**
  * Lịch tự động từ Zalo (GLM qua OpenRouter, mặc định z-ai/glm-5.3-flash):
  *  1. Tin nhắn có thẻ file → chờ gom thêm tin phía sau (mặc định 90 giây).
  *  2. Có file trong tay (bot tự bấm "Lưu về máy" / Chủ nhân bấm tải trong trình duyệt của bot / thả vào
- *     data/hop_file) → trích chữ bằng code; ảnh đi qua OCR Trạm 1 của Yuyuko.
+ *     data/hop_file) → trích chữ bằng code; ảnh đi qua OCR cục bộ Python ONNX (tools/ocr_local.py).
  *  3. File có ngày rõ ràng → GLM đọc cả file. Không có → GLM xem tên file + người gửi + nhóm +
  *     tin trước/sau (+ đoạn đầu file) để quyết có đọc cả file không.
  *  4. Việc tìm được → công việc (tasks.js, hiện trên lịch của giao diện) → reminders.js nhắc đúng giờ
  *     qua giao diện + Yuyuko.
  * Ảnh trong khung chat đang mở: lấy ảnh từ trang → OCR → có ngày giờ thì đi bước 3–4 như file.
- * OCR Trạm 1 không với tới → gửi ảnh thẳng cho GLM (autoSchedule.visionFallback). Ảnh trong khung chat
+ * OCR cục bộ không đọc được → gửi ảnh thẳng cho GLM (autoSchedule.visionFallback). Ảnh trong khung chat
  * chỉ được gửi khi tin nhắn quanh ảnh có dấu hiệu lịch, để không đẩy mọi ảnh trong nhóm lên mạng.
  * Tin nhắn chữ: theo dõi theo ĐOẠN HỘI THOẠI. Một đoạn chat có manh mối (ngày / giờ / hạn, hoặc "ok, chốt"
  * ngay sau manh mối) → chờ hội thoại ngớt (60 giây) → gửi GLM cả đoạn gần đây (kèm giờ gửi thật) để ghép
@@ -61,8 +71,8 @@ const dangXuLyTay = new Set();
 const luotGoiTin = [];         // mốc các lượt GLM cho tin chữ (giới hạn mỗi giờ)
 const luotAnh = [];            // mốc các lượt lấy ảnh để OCR (giới hạn mỗi giờ)
 const daThayAnh = new Set();   // msgId của tin ảnh đã lấy
-// "huỷ / hoãn / dời / đổi / thôi / bận..." — chỉ đáng xét khi đoạn chat đang có việc bot đã ghi
-const HUY_DOI_RE = /(?<![\p{L}\p{N}])(?:huỷ|hủy|huy keo|huy hen|hoãn|dời|đổi|thôi|bận|cancel|lùi|chuyển sang|chuyển qua)(?![\p{L}\p{N}])/iu;
+// "huỷ / hoãn / dời / đổi / thôi / bận / đùa / troll..." — chỉ đáng xét khi đoạn chat đang có việc bot đã ghi
+const HUY_DOI_RE = /(?<![\p{L}\p{N}])(?:huỷ|hủy|huy keo|huy hen|hoãn|dời|đổi|thôi|bận|cancel|lùi|chuyển sang|chuyển qua|đùa|dua|giỡn|gion|xạo|xao|bịp|bip|troll|cá tháng tư|ca thang tu|cá tháng 4|nói chơi|noi choi|tưởng thật|tuong that)(?![\p{L}\p{N}])/iu;
 const hoiThoaiCho = new Map(); // đoạn chat → { batDau, hanYen, hanCuoi, coMoi, nguoi, laNhom } đang chờ hội thoại ngớt
 const manhMoiGanNhat = new Map(); // đoạn chat → lúc có manh mối thời gian gần nhất
 let trang = null;
@@ -96,6 +106,32 @@ function timFileDaCo(ten) {
     return duong && fs.existsSync(duong) ? duong : null;
 }
 
+// Video / âm thanh: tốn wifi, bot không đọc được → giới hạn riêng (autoSchedule.maxMediaMB, mặc định 5 MB)
+const MEDIA_EXT = new Set(['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', '3gp', 'm4v', 'mpg', 'mpeg', 'ts',
+    'mp3', 'm4a', 'wav', 'aac', 'ogg', 'oga', 'opus', 'flac', 'wma', 'amr']);
+const DON_VI = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
+
+/** "300.62 MB" / "850 KB" / "1,2 GB" → số byte (0 = không đọc được) */
+export function doiDungLuong(s) {
+    const m = String(s || '').trim().match(/^(\d+(?:[.,]\d+)?)\s*(B|KB|MB|GB)$/i);
+    return m ? Math.round(parseFloat(m[1].replace(',', '.')) * DON_VI[m[2].toUpperCase()]) : 0;
+}
+
+/**
+ * Lý do bot KHÔNG tự tải file này ('' = được tải): file chạy được, hoặc quá giới hạn dung lượng theo loại.
+ * soByte = 0 (chưa biết, vd chỉ thấy ở thanh bên) → chưa chặn; taiTuDong đọc lại dung lượng trên thẻ file trước khi bấm.
+ */
+export function lyDoKhongTai(ten, soByte, cfg = cauHinhLich()) {
+    if (!luuDuocKhong(ten)) return 'file chạy được — không tải để an toàn';
+    const duoi = path.extname(String(ten || '')).slice(1).toLowerCase();
+    const media = MEDIA_EXT.has(duoi);
+    const maxMB = media ? Number(cfg.maxMediaMB ?? 5) : (Number(cfg.maxFileMB) || 20);
+    if (Number(soByte) > maxMB * 1048576) {
+        return `${media ? 'video / âm thanh' : 'file'} ${(soByte / 1048576).toFixed(1)} MB, quá giới hạn ${maxMB} MB`;
+    }
+    return '';
+}
+
 function giuChoFile(job) {
     if (choFile.some(j => khoaTen(j.file.ten) === khoaTen(job.file.ten))) return;
     choFile.push({ ...job, luc: Date.now() });
@@ -105,6 +141,10 @@ function giuChoFile(job) {
  * Gắn trang Zalo Web: mọi file tải về trong trình duyệt của bot (bot tự bấm, hoặc Chủ nhân bấm
  * tay) đều được lưu vào data/files và ghép với thẻ file đang chờ. Gọi lại sau mỗi lần kết nối lại.
  */
+export function layTrangZalo() {
+    return trang;
+}
+
 export function ganTrang(page) {
     trang = page;
     // Biết lúc Chủ nhân đang dùng cửa sổ Zalo của bot → bot chưa tự chuyển đoạn chat
@@ -118,6 +158,7 @@ export function ganTrang(page) {
             const duong = path.join(thuMuc, `${Date.now()}_${safeName(ten)}`);
             await dl.saveAs(duong);
             fileDaTai.set(khoaTen(ten), duong);
+            try { congDuLieu('tai_file', fs.statSync(duong).size); } catch { /* chỉ là số liệu */ }
             logger.info(`[Lịch] Đã tải file "${ten}" → ${duong}`);
             // Kho file: thẻ file đang chờ (cùng tên) cho biết file từ đoạn chat nào, ai gửi
             const nguon = viecCho.find(j => !j.laAnh && khoaTen(j.file.ten) === khoaTen(ten)) || choFile.find(j => khoaTen(j.file.ten) === khoaTen(ten));
@@ -145,6 +186,12 @@ export function ganTrang(page) {
  */
 async function taiTuDong(the) {
     if (!trang || trang.isClosed()) return false;
+    // Mọi đường tự tải đều qua đây → kiểm giới hạn dung lượng ở một chỗ (17/11: tự mở chat đã tải lỡ video 300 MB)
+    const lyDoTruoc = lyDoKhongTai(the.ten, the.soByte);
+    if (lyDoTruoc) {
+        logger.info(`[Lịch] Không tải "${the.ten}" (${lyDoTruoc}) — chỉ xét tin nhắn kèm`);
+        return false;
+    }
     let daBam = false;
     try {
         const thay = await trang.evaluate((ten) => {
@@ -154,10 +201,25 @@ async function taiTuDong(the) {
                 const t = c.querySelector('.file-message__content-title');
                 return t && (chuan(t.getAttribute('title')) === chuan(ten) || chuan(t.textContent) === chuan(ten));
             });
-            if (!the) return false;
+            if (!the) return null;
             the.setAttribute('data-zalobot-tai', '1');
-            return true;
+            return { dungLuong: (the.querySelector('.file-message__content-info-size')?.textContent || '').trim() };
         }, the.ten);
+        // Thẻ file trong khung chat có dung lượng thật (thanh bên thì không) → kiểm lại trước khi bấm
+        const soByte = Math.max(Number(the.soByte) || 0, doiDungLuong(thay?.dungLuong));
+        const lyDo = thay ? lyDoKhongTai(the.ten, soByte) : '';
+        if (lyDo) {
+            logger.info(`[Lịch] Không tải "${the.ten}" (${lyDo}) — chỉ xét tin nhắn kèm`);
+            return false;
+        }
+        // File cùng tên, cùng dung lượng đã có trong Kho file (vd người gửi lại) → không tải lại
+        let trung = null;
+        try { trung = thay && soByte ? timFileGiong(the.ten, soByte) : null; } catch { trung = null; }   // kho lỗi: cứ tải
+        if (trung) {
+            fileDaTai.set(khoaTen(the.ten), trung);
+            logger.info(`[Lịch] "${the.ten}" đã có trong Kho file (cùng tên, cùng dung lượng) — không tải lại`);
+            return true;
+        }
         if (thay) {
             const khung = trang.locator('[data-zalobot-tai="1"]');
             const nut = khung.locator('a.file-message__actions.download, [data-translate-title="STR_DOWNLOAD_FILE"]').first();
@@ -486,11 +548,19 @@ function coDauHieuLich(job) {
     return k.ngayRo || k.ngayMo || k.gio || k.han || k.tuLich;
 }
 
-// Ảnh trong tin → OCR Trạm 1 → có ngày giờ thì xếp vào hàng chờ như một file (gom tin phía sau rồi hỏi GLM)
+// Ảnh trong tin → OCR cục bộ → có ngày giờ thì xếp vào hàng chờ như một file (gom tin phía sau rồi hỏi GLM)
 async function xuLyAnh(msg, khoa, truoc, cfg) {
     if (!msg.msgId || daThayAnh.has(msg.msgId)) return;
     daThayAnh.add(msg.msgId);
     if (daThayAnh.size > 500) daThayAnh.delete(daThayAnh.values().next().value);
+
+    // Bỏ qua ảnh kèm tin trêu chọc / meme / không quan trọng (tiết kiệm token)
+    const xetKem = phanTichFileDua({ textKem: msg.content });
+    if (xetKem.laRac) {
+        logger.info(`[Lịch] Bỏ qua ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} — ${xetKem.lyDo}`);
+        return;
+    }
+
     const now = Date.now();
     while (luotAnh.length && now - luotAnh[0] > 3600000) luotAnh.shift();
     if (luotAnh.length >= cfg.maxImagesPerHour) {
@@ -526,6 +596,19 @@ async function xuLyAnh(msg, khoa, truoc, cfg) {
         }
     }
     const vanBan = chu.join('\n\n');
+    if (vanBan && laFileNhayCam('anh.png', vanBan)) {
+        logger.info(`[Lịch] Bỏ qua ảnh từ ${msg.nguoiGui || msg.sender} vì chữ OCR chứa thông tin nhạy cảm / bí mật`);
+        return;
+    }
+
+    // Bỏ qua nếu chữ OCR nhận diện là meme / ảnh chế / trêu chọc
+    if (vanBan) {
+        const xetOcr = phanTichFileDua({ textKem: msg.content, textOcr: vanBan });
+        if (xetOcr.laRac) {
+            logger.info(`[Lịch] Bỏ qua ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} (chữ OCR) — ${xetOcr.lyDo}`);
+            return;
+        }
+    }
     const tenAnh = anh.length > 1 ? `${anh.length} ảnh` : 'ảnh';
     if (!vanBan && loiOcr && cfg.visionFallback) {
         // Chưa biết ảnh có lịch không → gom tin phía sau, lúc xử lý xét dấu hiệu lịch rồi mới gửi ảnh cho GLM
@@ -587,6 +670,13 @@ export function ghiNhanTin(msg) {
 }
 
 function themViecFile(khoa, msg, the, truoc, cfg) {
+    // Bỏ qua file trêu chọc / meme / không quan trọng
+    const racFile = phanTichFileDua({ tenFile: the.ten, textKem: msg.content });
+    if (racFile.laRac) {
+        logger.info(`[Lịch] Bỏ qua file trêu chọc / meme "${the.ten}" từ ${msg.nguoiGui || msg.sender} — ${racFile.lyDo}`);
+        return;
+    }
+
     const now = Date.now();
     const k = khoaTen(the.ten);   // khung chat có dung lượng, thanh bên thì không → so theo tên
     if (now - (daThayFile.get(k) || 0) < TRUNG_FILE_MS) return;
@@ -600,19 +690,23 @@ function themViecFile(khoa, msg, the, truoc, cfg) {
     logger.info(`[Lịch] Thấy file "${the.ten}"${the.dungLuong ? ` (${the.dungLuong})` : ''} từ ${msg.nguoiGui || msg.sender} — gom tin nhắn phía sau ${cfg.contextWaitSeconds}s rồi xử lý`);
 
     // Tải ngay lúc thẻ còn trong khung chat
-    if (msg.kind === 'conv' && msg.kenhCuaToi && docDuocKhong(the.ten)) {
+    // Tải mọi file (trừ file chạy được) — Zalo chỉ giữ file một thời gian; loại đọc được thì đọc tiếp như cũ
+    // Quá giới hạn dung lượng / file chạy được → không tải, cũng không tự mở chat chỉ vì file này
+    const lyDo = lyDoKhongTai(the.ten, the.soByte, cfg);
+    if (lyDo) {
+        logger.info(`[Lịch] Không tải "${the.ten}" (${lyDo}) — chỉ xét tin nhắn kèm`);
+    } else if (msg.kind === 'conv' && msg.kenhCuaToi) {
         // File gửi vào My Documents: mở chat của chính mình rồi tải (không báo "đã xem" cho ai)
         xepHang(async () => ((await moChatCuaToi()) ? taiTuDong(the) : false)).catch(() => {});
     } else if (msg.kind === 'conv') {
-        if (docDuocKhong(the.ten) && henTuMoChat(msg, khoa, truoc, cfg, the)) {
+        if (henTuMoChat(msg, khoa, truoc, cfg, the)) {
             logger.info(`[Lịch] "${the.ten}" ở đoạn chat đang đóng — bot sẽ tự mở "${khoa}" để tải (đã ẩn "đã xem")`);
         } else {
             logger.info(`[Lịch] "${the.ten}" chỉ thấy ở thanh bên (đoạn chat không mở) — bot không tự tải, chỉ xét tin nhắn kèm`);
         }
-    } else if (docDuocKhong(the.ten) && the.soByte <= cfg.maxFileMB * 1048576) {
-        taiTuDong(the).catch(() => {});
     } else {
-        logger.info(`[Lịch] Không tải "${the.ten}" (bot không đọc loại này hoặc file quá lớn) — chỉ xét tin nhắn kèm`);
+        if (!docDuocKhong(the.ten)) logger.info(`[Lịch] Tải "${the.ten}" về để giữ lâu dài (bot chưa đọc được loại file này — chỉ cất, không đọc)`);
+        taiTuDong(the).catch(() => {});
     }
 }
 
@@ -627,8 +721,8 @@ function coManhMoi(text) {
  */
 function theoDoiHoiThoai(khoa, msg, ban, cfg) {
     const now = Date.now();
-    const manhMoi = coManhMoi(ban.content);
-    const chot = CHOT_RE.test(ban.content);
+    const manhMoi = coManhMoi(ban.content) || !!msg.isPinned || !!msg.poll || msg.kind === 'pin' || msg.kind === 'poll';
+    const chot = CHOT_RE.test(ban.content) || !!msg.poll?.daChot;
     if (manhMoi) manhMoiGanNhat.set(khoa, now);
     const conNong = now - (manhMoiGanNhat.get(khoa) || 0) < 60 * 60000;
     const doiHuy = HUY_DOI_RE.test(ban.content) && viecMoCuaDoanChat(khoa).length > 0;
@@ -658,27 +752,27 @@ async function xuLyHoiThoai(khoa, ht, cfg) {
     if (!hoiThoai.length) return;
     luotGoiTin.push(now);
     const theoMa = new Map(viecMoCuaDoanChat(khoa).map((t, i) => [`V${i + 1}`, t]));
-    const viecDaGhi = [...theoMa].map(([ma, t]) => ({ ma, tieu_de: t.title, thoi_gian: moTaDue(t.due), dia_diem: diaDiemCua(t) }));
+    const viecDaGhi = [...theoMa].map(([ma, t]) => ({ ma, tieu_de: t.title, thoi_gian: moTaKhoangDue(t), dia_diem: diaDiemCua(t) }));
     logger.info(`[Lịch] Gửi GLM ${hoiThoai.length} tin của đoạn chat "${khoa}" để ghép lịch${viecDaGhi.length ? ` (kèm ${viecDaGhi.length} việc đã ghi để xét đổi / huỷ)` : ''}`);
     const kq = await trichLich({ now: new Date(), nguoiGui: ht.nguoi, nhom: khoa, laNhom: ht.laNhom, hoiThoai, viecDaGhi, ghiNho: ghiNhoNgan(khoa, 800) });
     const nguon = { nguoi_gui: ht.nguoi, nhom: ht.laNhom ? khoa : '', doan_chat: khoa, file: '', loai: 'hoi_thoai' };
     const capNhat = apDungCapNhat(kq?.cap_nhat || [], theoMa, nguon, cfg);   // trước: việc vừa đổi giờ không bị coi là việc mới
-    return { ...apDungKetQua(kq, nguon, cfg), capNhat };
+    return { ...apDungKetQua(kq, nguon, cfg, { hoiThoai }), capNhat };
 }
 
-/** Việc bot đã ghi từ đoạn chat này, chưa xong, hạn từ hôm qua trở đi (tối đa 10) — để GLM xét đổi / huỷ */
+/** Việc bot đã ghi từ đoạn chat này, chưa xong, hạn (hoặc ngày kết thúc) từ hôm qua trở đi (tối đa 10) — để GLM xét đổi / huỷ / xong */
 function viecMoCuaDoanChat(khoa) {
     const tu = Date.now() - 86400000;
     return listTasks()
         .filter(t => t.status !== 'done' && ['lich', 'zalo'].includes(t.source?.type) && chatCua(t) === khoa
-            && (docDue(t.due)?.date.getTime() ?? 0) >= tu)
+            && (khoangThoiGianViec(t)?.endMs ?? docDue(t.due)?.date.getTime() ?? 0) >= tu)
         .sort((a, b) => String(a.due).localeCompare(String(b.due)))
         .slice(0, 10);
 }
 
 /**
- * Áp dụng đổi / huỷ GLM trả về cho việc đã ghi. Huỷ = đánh dấu xong + "❌ Huỷ:" (không xoá, còn dấu vết).
- * @returns {{ loai: 'doi'|'huy', task: object, moTa?: string }[]}
+ * Áp dụng đổi / huỷ / đã xong GLM trả về cho việc đã ghi. Huỷ = đánh dấu xong + "❌ Huỷ:" (không xoá, còn dấu vết).
+ * @returns {{ loai: 'doi'|'huy'|'xong', task: object, moTa?: string }[]}
  */
 function apDungCapNhat(ds, theoMa, nguon, cfg) {
     const ketQua = [];
@@ -688,14 +782,15 @@ function apDungCapNhat(ds, theoMa, nguon, cfg) {
         const task = theoMa.get(String(cn?.ma || '').trim().toUpperCase());
         if (!task) continue;
         if ((cn.do_chac ?? 0) < cfg.minConfidence) {
-            logger.info(`[Lịch] Chưa ${cn.hanh_dong === 'huy' ? 'huỷ' : 'đổi'} "${task.title}": GLM chưa chắc (${cn.do_chac})`);
+            const nhan = cn.hanh_dong === 'huy' ? 'huỷ' : cn.hanh_dong === 'xong' ? 'đánh dấu xong' : 'đổi';
+            logger.info(`[Lịch] Chưa ${nhan} "${task.title}": GLM chưa chắc (${cn.do_chac})`);
             continue;
         }
         const lyDo = String(cn.ly_do || '').trim().slice(0, 200);
         const trich = String(cn.trich_dan || '').trim().slice(0, 200);
         try {
             if (cn.hanh_dong === 'huy') {
-                const ten = task.title, khi = moTaDue(task.due);   // updateTask sửa thẳng trên object → giữ bản cũ để báo
+                const ten = task.title, khi = moTaKhoangDue(task);   // updateTask sửa thẳng trên object → giữ bản cũ để báo
                 const sua = updateTask(task.id, {
                     status: 'done',
                     title: `❌ Huỷ: ${task.title}`.slice(0, 200),
@@ -705,27 +800,48 @@ function apDungCapNhat(ds, theoMa, nguon, cfg) {
                 thongBao('cancelled', `❌ Huỷ lịch: ${ten}`, `${khi}${lyDo ? ` — ${lyDo}` : ''} (${moTaNguon(nguon)})`);
                 guiYuyuko('thong_bao', { noi_dung: `Chủ nhân ơi, "${ten}" (${khi}) bị huỷ rồi nha.` });
                 logger.info(`[Lịch] ❌ Huỷ "${ten}" (${khi})${lyDo ? ` — ${lyDo}` : ''}`);
+            } else if (cn.hanh_dong === 'xong' || cn.hanh_dong === 'ket_thuc') {
+                const ten = task.title, khi = moTaKhoangDue(task);
+                const cfgAutoXoa = loadConfig().tuDongXoaSuKienKetThuc || {};
+                const laKetThuc = cn.hanh_dong === 'ket_thuc' || /(?:kết thúc|ket thuc|bế mạc|be mac|tan họp|tan hop|diễn ra xong|dien ra xong)/i.test(`${lyDo} ${trich}`);
+                if (cfgAutoXoa.enabled !== false && cfgAutoXoa.xoaKhiTinNhanBaoKetThuc !== false && laKetThuc) {
+                    deleteTask(task.id, { xoaViecCon: true });
+                    ketQua.push({ loai: 'xoa', task });
+                    thongBao('deleted', `🗑️ Tự động xoá sự kiện đã kết thúc: ${ten}`, `${khi}${lyDo ? ` — ${lyDo}` : ''} (${moTaNguon(nguon)})`);
+                    guiYuyuko('thong_bao', { noi_dung: `Chủ nhân ơi, sự kiện "${ten}" (${khi}) đã kết thúc nên Yuyuko đã tự động xoá khỏi lịch rồi nha.` });
+                    logger.info(`[Lịch] 🗑️ Tự động xoá sự kiện đã kết thúc: "${ten}" (${khi})${lyDo ? ` — ${lyDo}` : ''}`);
+                } else {
+                    const sua = updateTask(task.id, {
+                        status: 'done',
+                        note: `${task.note || ''}\n✅ Hoàn thành lúc ${luc}${lyDo ? `: ${lyDo}` : ''}${trich ? ` “${trich}”` : ''}`.trim().slice(0, 2000)
+                    });
+                    ketQua.push({ loai: 'xong', task: sua });
+                    thongBao('updated', `✅ Đã xong: ${ten}`, `${khi}${lyDo ? ` — ${lyDo}` : ''} (${moTaNguon(nguon)})`);
+                    logger.info(`[Lịch] ✅ Đánh dấu xong "${ten}"${lyDo ? ` — ${lyDo}` : ''}`);
+                }
             } else if (cn.hanh_dong === 'doi') {
                 // GLM bỏ trống giờ khi chỉ đổi ngày / địa điểm → giữ giờ cũ (không biến hẹn có giờ thành "cả ngày")
                 const gioCu = task.due.includes('T') ? task.due.slice(11, 16) : '';
+                const ngayKetThucCu = task.dueEnd ? task.dueEnd.slice(0, 10) : '';
                 const { ev, loi } = chuanHoa({
                     tieu_de: task.title, ngay: cn.ngay || task.due.slice(0, 10), gio: cn.gio || gioCu,
+                    ngay_ket_thuc: cn.ngay_ket_thuc ?? ngayKetThucCu,
                     gio_ket_thuc: cn.gio_ket_thuc, dia_diem: cn.dia_diem
                 }, new Date());
                 if (!ev) { logger.info(`[Lịch] Không đổi "${task.title}": ${loi}`); continue; }
                 const choCu = diaDiemCua(task);
-                const doiGio = ev.due !== task.due;
+                const doiGio = ev.due !== task.due || (ev.dueEnd || null) !== (task.dueEnd || null);
                 const doiCho = !!ev.dia_diem && ev.dia_diem !== choCu;
                 if (!doiGio && !doiCho) continue;
                 let note = task.note || '';
                 if (doiCho) note = choCu ? note.replace(/^📍 .*$/m, `📍 ${ev.dia_diem}`) : `📍 ${ev.dia_diem}\n${note}`;
                 const moTa = [
-                    doiGio ? `${moTaDue(task.due)} → ${moTaDue(ev.due, ev.gio_ket_thuc)}` : '',
+                    doiGio ? `${moTaKhoangDue(task)} → ${moTaDue(ev.due, ev.gio_ket_thuc, ev.dueEnd)}` : '',
                     doiCho ? `${choCu || '(chưa có chỗ)'} → ${ev.dia_diem}` : ''
                 ].filter(Boolean).join('; ');
                 note = `${note}\n🔁 Đổi lịch lúc ${luc}: ${moTa}${lyDo ? ` — ${lyDo}` : ''}`.trim().slice(0, 2000);
                 const ten = task.title;
-                const sua = updateTask(task.id, { due: ev.due, note });
+                const sua = updateTask(task.id, { due: ev.due, dueEnd: ev.dueEnd || null, note });
                 ketQua.push({ loai: 'doi', task: sua, moTa });
                 thongBao('updated', `🔁 Đổi lịch: ${ten}`, `${moTa} (${moTaNguon(nguon)})`);
                 guiYuyuko('thong_bao', { noi_dung: `Chủ nhân ơi, "${ten}" đổi lịch rồi: ${moTa}.` });
@@ -744,6 +860,10 @@ function apDungCapNhat(ds, theoMa, nguon, cfg) {
  */
 export async function xuLyFile(job, cfg, opts = {}) {
     const ten = job.file.ten;
+    if (laFileNhayCam(ten)) {
+        logger.info(`[Lịch] Bỏ qua file nhạy cảm "${ten}" — không đọc, không gửi AI`);
+        return { boQua: true, lyDo: 'file nhạy cảm / bí mật — không gửi AI' };
+    }
     const duong = job.laAnh ? null : (job.duong || timFileDaCo(ten));
     let doc = job.vanBan ? { ok: true, text: job.vanBan } : null;   // ảnh: chữ đã OCR sẵn
     if (!doc && duong) {
@@ -753,6 +873,10 @@ export async function xuLyFile(job, cfg, opts = {}) {
             doc = { ok: false, ghiChu: e.message };
         }
         logger.info(`[Lịch] Đọc "${ten}": ${doc.ok ? `${doc.text.length} ký tự${doc.ghiChu ? ` (${doc.ghiChu})` : ''}` : `không được — ${doc.ghiChu}`}`);
+    }
+    if (doc?.ok && laFileNhayCam(ten, doc.text)) {
+        logger.info(`[Lịch] Bỏ qua file "${ten}" (chứa thông tin nhạy cảm / bí mật) — không gửi AI`);
+        return { boQua: true, lyDo: 'file chứa thông tin nhạy cảm / bí mật — không gửi AI' };
     }
     const coChu = !!(doc?.ok && doc.text.trim());
     const trich = coChu ? doc.text.slice(0, 1500) : '';
@@ -804,34 +928,174 @@ function baoCanFile(job, lyDo) {
     guiYuyuko('thong_bao', { noi_dung: `Có file "${job.file.ten}" trên Zalo hình như chứa lịch, Chủ nhân tải giúp Yuyuko nhé!` });
 }
 
+/** Việc kéo dài nhiều ngày không ghi giờ (vd "trong giờ học 12-19/12", "trong tuần", "hạn nộp") → không cảnh báo đụng giờ với sự kiện có giờ cố định. */
+function laKhoangLinhHoat(task, k) {
+    if (!k || k.coGio || !k.nhieuNgay) return false;
+    if ((k.endMs - k.startMs) >= 4 * 86400000) return true;
+    return /\b(?:trong\s+gio\s+hoc|theo\s+tkb|trong\s+tuan|tuan\s+kiem\s+tra|han\s+nop)\b/
+        .test(chuanHoaVanBan(`${task?.title || ''} ${task?.note || ''}`));
+}
+
 /**
- * Việc GLM tìm được → công việc (nguồn "lich"). Bỏ việc không dành cho Chủ nhân, không chắc, đã qua,
- * hoặc đã có (cùng tiêu đề bỏ dấu + cùng hạn — kể cả việc AI phân tích tin hay Chủ nhân tạo tay).
+ * Xử lý 2 pha:
+ *   Pha 1 — Chuyển mọi ứng viên từ GLM qua `xuLyManhMoi` (công cụ tra cứu cơ cấu / TKB / kho tin + lưu manh mối);
+ *   Pha 2 — Chỉ khi đủ cơ sở & đúng đối tượng mới tạo công việc chính thức (hoặc cập nhật việc trùng), đồng thời kiểm tra đụng lịch hợp lý.
  */
-function apDungKetQua(kq, nguon, cfg) {
+function apDungKetQua(kq, nguon, cfg, opts = {}) {
     const tatCa = kq?.su_kien || [];
-    const chon = tatCa.filter(ev => ev.danh_cho_chu_nhan && (ev.do_chac ?? 0) >= cfg.minConfidence);
-    // Đoạn chat của một việc đã có: việc lịch ghi source.chat; việc AI phân tích tin ghi source.sender = tên đoạn chat
-    const daCo = listTasks().map(t => ({ title: t.title, due: t.due, chat: chatCua(t) }));
+    const jokeFilter = cfg?.jokeFilter || loadConfig().autoSchedule?.jokeFilter || 'balanced';
+    const minConf = cfg?.minConfidence ?? 0.6;
+    const chon = tatCa.filter(ev => ev?.danh_cho_chu_nhan && (ev.do_chac ?? 0) >= 0.25);
+    const daCo = listTasks().map(t => ({
+        id: t.id, title: t.title, due: t.due, dueEnd: t.dueEnd || null, note: t.note || '',
+        status: t.status, daSuaTay: !!t.daSuaTay, source: t.source, chat: chatCua(t)
+    }));
     const doanChat = nguon.doan_chat || '';
+    const hoSoList = (() => { try { return listHoSo({ loai: 'nguoi' }); } catch { return []; } })();
+    const ghiNhoLuuY = doanChat ? (layGhiNho(doanChat)?.luuY || '') : '';
+    const hoiThoai = Array.isArray(opts.hoiThoai) ? opts.hoiThoai : [];
     const them = [];
     const loi = [];
+    const xungDot = [];
+    const nghiDua = [];
+    const biBoDua = [];
+    const choXacNhan = [];
+    const choCoSo = [];
+    const nowD = new Date();
+    const luc = `${pad(nowD.getHours())}:${pad(nowD.getMinutes())} ${pad(nowD.getDate())}/${pad(nowD.getMonth() + 1)}`;
+
     for (const raw of chon) {
+        const loaiSk = raw?.loai_su_kien || 'viec_that';
+        let th = null;
+        if (jokeFilter !== 'off') {
+            const textXet = [raw?.trich_dan, raw?.tieu_de, raw?.ghi_chu].filter(Boolean).join(' ');
+            const needle = String(raw?.trich_dan || '').trim().toLowerCase().slice(0, 28);
+            const idxHit = needle ? hoiThoai.findIndex(m => String(m?.content || '').toLowerCase().includes(needle)) : -1;
+            const sauXet = idxHit >= 0 ? hoiThoai.slice(idxHit + 1, idxHit + 4) : [];
+            th = phanTichTinHieuDua(textXet, {
+                sau: sauXet,
+                nguoiGui: nguon.nguoi_gui || '',
+                doanChat,
+                hoSoList,
+                ghiNhoLuuY
+            });
+            const laDuaChac = loaiSk === 'noi_dua'
+                || loaiSk === 'gia_dinh'
+                || th.coNgayVoLy
+                || (!th.coPivotingThat && th.mucDo === 'chac_chan' && loaiSk !== 'viec_that_noi_vui');
+            if (laDuaChac) {
+                const lyDo = raw?.ly_do_nghiem_tuc || th.tomTat || `loại ${loaiSk}`;
+                logger.info(`[Lịch] 🤡 Bỏ qua sự kiện đùa/giả định "${raw?.tieu_de}": ${lyDo}`);
+                loi.push(`${raw?.tieu_de || '?'}: nói đùa / giả định (${lyDo})`);
+                biBoDua.push({ tieuDe: raw?.tieu_de || '?', lyDo });
+                continue;
+            }
+        }
+
         const { ev, loi: e } = chuanHoa(raw, new Date());
         if (!ev) { loi.push(`${raw?.tieu_de || '?'}: ${e}`); continue; }
+
+        const mmRes = xuLyManhMoi({ ev, raw, nguon, cfg, th, jokeFilter, minConf });
+        if (mmRes.action === 'loai_bo') {
+            loi.push(`${ev.tieu_de}: ${mmRes.lyDo}`);
+            continue;
+        }
+        if (mmRes.action === 'already_joke') {
+            loi.push(`${ev.tieu_de}: đã xác nhận là nói đùa ở Trắc nghiệm`);
+            biBoDua.push({ tieuDe: ev.tieu_de, lyDo: 'đã xác nhận nói đùa' });
+            continue;
+        }
+        if (mmRes.action === 'nghi_dua') {
+            logger.info(`[Lịch] 🎭 Đưa vào Trắc nghiệm xác nhận thật/đùa "${ev.tieu_de}" (${mmRes.lyDo})`);
+            nghiDua.push({ id: mmRes.quizId, tieuDe: ev.tieu_de, lyDo: mmRes.lyDo });
+            loi.push(`${ev.tieu_de}: đang chờ xác nhận thật/đùa ở Trắc nghiệm`);
+            continue;
+        }
+        if (mmRes.action === 'cho_xac_nhan') {
+            choXacNhan.push({ id: mmRes.manhMoi?.id, quizId: mmRes.quizId, tieuDe: ev.tieu_de, lyDo: mmRes.lyDo });
+            loi.push(`${ev.tieu_de}: đang giữ manh mối chờ xác nhận (${mmRes.lyDo})`);
+            continue;
+        }
+        if (mmRes.action === 'cho_co_so') {
+            choCoSo.push(mmRes.manhMoi);
+            loi.push(`${ev.tieu_de}: đã lưu manh mối chờ thêm cơ sở`);
+            continue;
+        }
+
         const k = khoaTrung(ev.tieu_de, ev.due);
-        const trung = daCo.find(t => giongViec(t, { title: ev.tieu_de, due: ev.due }) || (doanChat && t.chat === doanChat && t.due === ev.due));
-        if (trung) { loi.push(`${ev.tieu_de}: đã có trong công việc ("${trung.title}")`); continue; }
-        daCo.push({ title: ev.tieu_de, due: ev.due, chat: doanChat });
-        const note = [
-            ev.gio_ket_thuc ? `Đến ${ev.gio_ket_thuc}` : '',
+        const evObj = { title: ev.tieu_de, due: ev.due, dueEnd: ev.dueEnd || null, source: { content: ev.trich_dan } };
+        const trung = daCo.find(t => !String(t.title || '').startsWith('❌')
+            && (giongViec(t, evObj) || cungHanDongTienHoacNop(t, evObj)));
+
+        if (trung) {
+            const coTheCapNhat = trung.id && !trung.daSuaTay && trung.status !== 'done'
+                && ['lich', 'zalo'].includes(trung.source?.type);
+            if (coTheCapNhat) {
+                const sameDay = trung.due && ev.due.slice(0, 10) === trung.due.slice(0, 10);
+                let nextDue = trung.due;
+                if (!trung.due) nextDue = ev.due;
+                else if (sameDay && !trung.due.includes('T') && ev.due.includes('T')) nextDue = ev.due;
+                else if (!sameDay && ev.due.slice(0, 10) > trung.due.slice(0, 10)) nextDue = ev.due;
+                else if (!sameDay && ev.due.slice(0, 10) === trung.due.slice(0, 10) && !trung.due.includes('T') && ev.due.includes('T')) nextDue = ev.due;
+
+                const nextDueEnd = (!trung.dueEnd && ev.dueEnd && (!nextDue || ev.dueEnd.slice(0, 10) >= nextDue.slice(0, 10)))
+                    ? ev.dueEnd
+                    : trung.dueEnd;
+                const extraDiaDiem = ev.dia_diem && !String(trung.note || '').toLowerCase().includes(ev.dia_diem.toLowerCase()) ? `📍 ${ev.dia_diem}` : '';
+                const extraGhiChu = ev.ghi_chu && !String(trung.note || '').toLowerCase().includes(ev.ghi_chu.toLowerCase()) ? ev.ghi_chu : '';
+
+                if (nextDue !== trung.due || nextDueEnd !== trung.dueEnd || extraDiaDiem || extraGhiChu) {
+                    const boSungText = [extraDiaDiem, extraGhiChu].filter(Boolean).join(' · ');
+                    const dongThem = `🔁 Bổ sung lúc ${luc}: "${ev.tieu_de}" (${moTaDue(ev.due, ev.gio_ket_thuc, ev.dueEnd)})${boSungText ? ` — ${boSungText}` : ''} từ ${moTaNguon(nguon)}`;
+                    const nextNote = `${trung.note || ''}\n${dongThem}`.trim().slice(0, 2000);
+                    try {
+                        updateTask(trung.id, { due: nextDue, dueEnd: nextDueEnd, note: nextNote });
+                        trung.due = nextDue;
+                        trung.dueEnd = nextDueEnd;
+                        trung.note = nextNote;
+                    } catch { /* bỏ qua nếu xung đột cập nhật */ }
+                }
+            }
+            if (mmRes.manhMoi?.id) danhDauDaTaoViec(mmRes.manhMoi.id, trung.id || '', `Gộp vào việc "${trung.title}"`);
+            loi.push(`${ev.tieu_de}: đã có trong công việc ("${trung.title}")`);
+            continue;
+        }
+
+        const baseNote = [
+            ev.dueEnd && ev.ngay_ket_thuc ? `Từ ${ev.due.replace('T', ' ')} đến ${ev.dueEnd.replace('T', ' ')}` : '',
+            !ev.ngay_ket_thuc && ev.gio_ket_thuc ? `Đến ${ev.gio_ket_thuc}` : '',
             ev.dia_diem ? `📍 ${ev.dia_diem}` : '',
             ev.ghi_chu,
             ev.trich_dan ? `“${ev.trich_dan}”` : '',
             `Nguồn: ${moTaNguon(nguon)}`
-        ].filter(Boolean).join('\n').slice(0, 2000);
+        ].filter(Boolean).join('\n');
+
+        const kMoi = khoangThoiGianViec({ title: ev.tieu_de, due: ev.due, dueEnd: ev.dueEnd || null, note: baseNote });
+        const dungVoi = [];
+        if (kMoi) {
+            for (const t of daCo) {
+                if (t.status === 'done' || String(t.title || '').startsWith('❌')) continue;
+                if (t.source?.type === 'holiday' && t.source?.laNgayNghi === false) continue;
+                const kCu = khoangThoiGianViec(t);
+                if (!kCu) continue;
+                if (!((kMoi.coGio && kCu.coGio) || kMoi.nhieuNgay || kCu.nhieuNgay)) continue;
+                if (kMoi.coGio && laKhoangLinhHoat(t, kCu)) continue;
+                if (kCu.coGio && laKhoangLinhHoat({ title: ev.tieu_de, note: baseNote }, kMoi)) continue;
+                const trungNhau = (kMoi.coKhoang || kCu.coKhoang || kMoi.nhieuNgay || kCu.nhieuNgay)
+                    ? (kMoi.startMs < kCu.endMs && kCu.startMs < kMoi.endMs)
+                    : (kMoi.startMs === kCu.startMs && !coNhanConKhacNhau(ev.tieu_de, t.title));
+                if (trungNhau) dungVoi.push({ title: t.title, when: moTaKhoangDue(t) });
+            }
+        }
+        const canhBao = dungVoi.length
+            ? `⚠️ Đụng lịch với "${dungVoi[0].title}" (${dungVoi[0].when})${dungVoi.length > 1 ? ` và ${dungVoi.length - 1} việc khác` : ''}`
+            : '';
+        const note = [canhBao, baseNote].filter(Boolean).join('\n').slice(0, 2000);
+
         try {
-            const task = createTask({ title: ev.tieu_de, note, due: ev.due, priority: 'medium' }, {
+            const task = createTask({
+                title: ev.tieu_de, note, due: ev.due, dueEnd: ev.dueEnd || null, priority: 'medium'
+            }, {
                 type: 'lich',
                 sender: String(nguon.nguoi_gui || '').slice(0, 200),
                 group: String(nguon.nhom || '').slice(0, 200),
@@ -841,20 +1105,42 @@ function apDungKetQua(kq, nguon, cfg) {
                 content: ev.trich_dan,
                 dedupeKey: crypto.createHash('md5').update(`lich:::${k}`).digest('hex')
             });
-            if (task) them.push({ task, ev });
+            if (task) {
+                if (mmRes.manhMoi?.id) danhDauDaTaoViec(mmRes.manhMoi.id, task.id, mmRes.lyDo);
+                them.push({ task, ev });
+                daCo.push({
+                    id: task.id, title: task.title, due: task.due, dueEnd: task.dueEnd || null, note: task.note,
+                    status: task.status, daSuaTay: !!task.daSuaTay, source: task.source, chat: doanChat
+                });
+                if (dungVoi.length) {
+                    xungDot.push({ taskId: task.id, tieuDe: task.title, due: task.due, dueEnd: task.dueEnd || null, voi: dungVoi });
+                }
+            }
         } catch (err) {
             loi.push(`${ev.tieu_de}: ${err.message}`);
         }
     }
     if (loi.length) logger.info(`[Lịch] Không thêm: ${loi.join('; ')}`);
+    if (nghiDua.length) {
+        thongBao('quiz-joke', `🎭 ${nghiDua.length} sự kiện chưa rõ thật hay đùa`,
+            `“${nghiDua[0].tieuDe}” — bấm vào Trắc nghiệm để xác nhận 1 chạm.`);
+    }
+    if (choXacNhan.length) {
+        thongBao('quiz-clue', `🔎 ${choXacNhan.length} manh mối cần bạn xác nhận`,
+            `“${choXacNhan[0].tieuDe}” (${choXacNhan[0].lyDo}) — bấm ở Trắc nghiệm để chốt.`);
+    }
     if (!them.length) {
         const bo = tatCa.length - chon.length;
         logger.info(`[Lịch] Không có việc mới từ ${moTaNguon(nguon)}${bo ? ` (bỏ ${bo} việc không chắc / không dành cho Chủ nhân / chưa chốt)` : ''}`);
-        return { them: [], loi };
+        return { them: [], loi, xungDot, nghiDua, biBoDua, choXacNhan, choCoSo };
     }
 
-    const dong = them.map(({ task, ev }) => `${moTaDue(task.due, ev.gio_ket_thuc)} — ${task.title}${ev.dia_diem ? ` (${ev.dia_diem})` : ''}`);
+    const dong = them.map(({ task, ev }) => `${moTaKhoangDue(task)} — ${task.title}${ev.dia_diem ? ` (${ev.dia_diem})` : ''}`);
     thongBao('scheduled', `🗓️ Đã lên lịch ${them.length} việc ${moTaNguon(nguon)}`, dong.slice(0, 5).join(' · ') + (dong.length > 5 ? ' …' : ''));
+    if (xungDot.length) {
+        const first = xungDot[0];
+        thongBao('conflict', `⚠️ Đụng lịch: ${first.tieuDe}`, `Trùng khung giờ với "${first.voi[0].title}" (${first.voi[0].when})`);
+    }
     guiYuyuko('thong_bao', { noi_dung: `Yuyuko vừa ghi ${them.length} việc từ Zalo vào lịch: ${them.slice(0, 3).map(x => x.task.title).join('; ')}${them.length > 3 ? '...' : ''}` });
     for (const { task, ev } of them) {
         const [ngay, gioPhut] = task.due.split('T');
@@ -862,10 +1148,11 @@ function apDungKetQua(kq, nguon, cfg) {
         guiYuyuko('lich_moi', { tieu_de: task.title, ghi_chu: [ev.dia_diem, ev.ghi_chu].filter(Boolean).join(' — '), ngay, gio, phut });
     }
     logger.info(`[Lịch] 🗓️ Đã lên lịch ${them.length} việc: ${dong.join(' | ')}`);
-    return { them: them.map(x => x.task), loi };
+    return { them: them.map(x => x.task), loi, xungDot, nghiDua, biBoDua, choXacNhan, choCoSo };
 }
 
 function chayViecDenHan(cfg) {
+    if (nenTamHoanNen('lich', cfg)) return;
     const now = Date.now();
     for (const [khoa, ht] of hoiThoaiCho) {
         if (now < ht.hanYen && now < ht.hanCuoi) continue;
@@ -884,6 +1171,7 @@ function chayViecDenHan(cfg) {
 
 // Chủ nhân thả file vào data/hop_file → ghép với thẻ file đang chờ (cùng tên) hoặc đọc riêng
 function quetHopFile(cfg) {
+    if (nenTamHoanNen('lich', cfg)) return;
     let ten;
     try { ten = fs.readdirSync(DROP_DIR); } catch (e) { return; }
     for (const name of ten) {
@@ -935,6 +1223,7 @@ export function khoiDongLichTuDong() {
     fs.mkdirSync(FILES_DIR, { recursive: true });
     setInterval(() => { try { chayViecDenHan(cauHinhLich()); } catch (e) { logger.error('[Lịch] Lỗi vòng việc chờ', e.message); } }, JOB_TICK_MS);
     setInterval(() => { try { quetHopFile(cauHinhLich()); } catch (e) { logger.error('[Lịch] Lỗi quét hop_file', e.message); } }, DROP_TICK_MS);
+    dangKyXaHangDoi('lich', () => { chayViecDenHan(cauHinhLich()); quetHopFile(cauHinhLich()); });
     const cfg = cauHinhLich();
     logger.info(`🗓️ Lịch tự động: ${cfg.enabled ? `BẬT (${cfg.model})` : 'TẮT'} — thả file vào ${DROP_DIR} để bot đọc tay`);
 }
@@ -943,6 +1232,20 @@ export function khoiDongLichTuDong() {
 // ---------- Cho đọc bù khoảng vắng (src/docbu.js) ----------
 export { xepHang, moChatTheoTen, tieuDeDangMo, botThaoTac };
 export const trangZalo = () => (trang && !trang.isClosed() ? trang : null);
+
+/** Còn được tự mở chat trong giờ này không (chung giới hạn anDaXem.maxMoiGio với tự mở chat có ảnh / file) */
+export function conLuotTuMo(now = Date.now()) {
+    while (luotMo.length && now - luotMo[0] > 3600000) luotMo.shift();
+    return luotMo.length < (Number(loadConfig().anDaXem?.maxMoiGio) || 20);
+}
+/** Số lần còn được tự mở chat trong giờ này */
+export function soLuotTuMoConLai(now = Date.now()) {
+    conLuotTuMo(now);
+    return Math.max(0, (Number(loadConfig().anDaXem?.maxMoiGio) || 20) - luotMo.length);
+}
+export function ghiLuotTuMo(luc = Date.now()) {
+    luotMo.push(luc);
+}
 
 /** Lúc Chủ nhân thao tác gần nhất trong cửa sổ Zalo của bot (ms, 0 = chưa) */
 export async function lanChamCuoi() {
@@ -966,7 +1269,7 @@ export async function docAnhChatDangMo(khoa, { tuLuc, denLuc = Infinity, toiDa =
 export async function taiFileChatDangMo(khoa, theFile, { nguoiGui = '', laNhom = false } = {}) {
     const cfg = cauHinhLich();
     const the = theTuDom(theFile);
-    if (!the || !docDuocKhong(the.ten) || the.soByte > cfg.maxFileMB * 1048576) return false;
+    if (!the || lyDoKhongTai(the.ten, the.soByte, cfg)) return false;
     if (timFileDaCo(the.ten)) return true;
     const k = khoaTen(the.ten);
     if (cfg.enabled && !viecCho.some(j => !j.laAnh && khoaTen(j.file.ten) === k)) {

@@ -1,9 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
-import { ocrImage } from './ocr.js';
+import { ocrImage, ocrImages, chayPythonJson } from './ocr.js';
 import { logger } from './logger.js';
 
 /**
@@ -15,10 +14,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PY_HELPER = path.resolve(__dirname, '../tools/doc_text.py');
 
 const TEXT_EXT = new Set(['txt', 'csv', 'tsv', 'md', 'json', 'log']);
-const OFFICE_EXT = new Set(['pdf', 'docx', 'xlsx', 'pptx']);
+const OFFICE_EXT = new Set(['pdf', 'docx', 'xlsx', 'xls', 'pptx']);   // .xls cần gói Python xlrd
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp']);
 const MAX_SCAN_IMAGES = 10;
 export const MAX_TEXT_CHARS = 200000;
+
+// File chạy được / cài đặt / lối tắt: không tải về (dù bot không bao giờ mở file, để trên ổ vẫn dễ bấm nhầm)
+const NGUY_HIEM_EXT = new Set(['exe', 'msi', 'msix', 'msp', 'appx', 'appxbundle', 'bat', 'cmd', 'com', 'scr', 'pif', 'cpl', 'dll', 'sys', 'drv',
+    'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse', 'mjs', 'wsf', 'wsh', 'hta', 'lnk', 'url', 'reg', 'inf', 'scf', 'chm', 'jar', 'apk', 'xapk',
+    'aab', 'ipa', 'iso', 'img', 'vhd', 'vhdx', 'application', 'gadget', 'msc', 'sct', 'shb', 'ws']);
+
+/** Bot có nên tải file này về để giữ lâu dài không (Zalo chỉ giữ file một thời gian): mọi loại trừ file chạy được */
+export function luuDuocKhong(ten) {
+    const ext = path.extname(String(ten || '')).slice(1).toLowerCase();
+    return !!ext && !NGUY_HIEM_EXT.has(ext);
+}
 
 export function docDuocKhong(ten) {
     const ext = path.extname(ten).slice(1).toLowerCase();
@@ -28,7 +38,7 @@ export function docDuocKhong(ten) {
 /**
  * @returns {Promise<{ ok: boolean, loai?: string, text?: string, soTrang?: number, ghiChu?: string }>}
  */
-export async function docFile(filePath, { maxMB = 20, ocrLang = 'en' } = {}) {
+export async function docFile(filePath, { maxMB = 20, ocrLang = 'vi' } = {}) {
     const ext = path.extname(filePath).slice(1).toLowerCase();
     if (!docDuocKhong(filePath)) return { ok: false, ghiChu: `không đọc loại file .${ext}` };
 
@@ -51,16 +61,25 @@ export async function docFile(filePath, { maxMB = 20, ocrLang = 'en' } = {}) {
     try {
         const r = await chayPython(filePath, imgDir);
         let text = r.text || '';
-        // PDF quét: trang không có lớp chữ → gửi ảnh nhúng sang OCR
-        for (const img of (r.images || []).slice(0, MAX_SCAN_IMAGES)) {
+        const anhQuet = (r.images || []).slice(0, MAX_SCAN_IMAGES);
+        let soAnhOcr = 0;
+        // PDF quét: trang không có lớp chữ → chạy batch OCR cục bộ một lượt
+        if (anhQuet.length) {
             try {
-                const o = await ocrImage(img, ocrLang);
-                text += `\n\n[OCR ${path.basename(img, '.png')}]\n${o.text}`;
+                const kq = await ocrImages(anhQuet, ocrLang);
+                for (const o of kq) {
+                    if (o.ok) {
+                        text += `\n\n[OCR ${path.basename(o.path, '.png')}]\n${o.text}`;
+                        soAnhOcr++;
+                    } else {
+                        logger.warn(`[Đọc file] OCR ảnh trong PDF lỗi (${path.basename(o.path)}): ${o.error}`);
+                    }
+                }
             } catch (e) {
                 logger.warn(`[Đọc file] OCR ảnh trong PDF lỗi: ${e.message}`);
             }
         }
-        const ghiChu = [r.note, r.images?.length ? `OCR ${r.images.length} ảnh quét` : ''].filter(Boolean).join(', ');
+        const ghiChu = [r.note, soAnhOcr ? `OCR ${soAnhOcr} ảnh quét` : ''].filter(Boolean).join(', ');
         return { ok: true, loai: ext, text: text.slice(0, MAX_TEXT_CHARS), soTrang: r.pages ?? undefined, ghiChu };
     } finally {
         fs.rmSync(imgDir, { recursive: true, force: true });
@@ -85,22 +104,5 @@ export async function anhTrangQuet(filePath, toiDa = 3) {
 }
 
 function chayPython(file, imgDir) {
-    return new Promise((resolve, reject) => {
-        execFile(process.env.PYTHON || 'python', [PY_HELPER, file, imgDir], {
-            timeout: 120000,
-            maxBuffer: 64 * 1024 * 1024,
-            windowsHide: true,
-            env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
-        }, (err, stdout, stderr) => {
-            if (err) return reject(new Error(`doc_text.py lỗi: ${String(stderr || err.message).slice(0, 300)}`));
-            let j;
-            try {
-                j = JSON.parse(String(stdout).trim().split('\n').pop());
-            } catch (e) {
-                return reject(new Error('doc_text.py trả dữ liệu hỏng'));
-            }
-            if (!j.ok) return reject(new Error(j.error || 'doc_text.py báo lỗi'));
-            resolve(j);
-        });
-    });
+    return chayPythonJson(PY_HELPER, [file, imgDir], { label: 'doc_text.py', timeout: 120000 });
 }

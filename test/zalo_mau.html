@@ -36,6 +36,10 @@
           <div class="header-title flx flx-al-c flex-1" id="tieuDe">Lớp 12A</div>
         </div></div><div class="flx"><div class="subtitle header-subtitle" id="phuDe"></div></div></div>
       </div></header>
+      <div class="pin-bar pin-bar-v2 flx flx-al-c" id="thanhGhimNhom" data-id="div_PinBar">
+        <span class="pin-bar-sender">Cô Lan: </span>
+        <span class="pin-bar-content">Nhắc cả lớp nộp bài tập lớn trước 17h thứ 6</span>
+      </div>
       <article id="chatView" class="rel"><div id="messageView" class="message-view"><div>
         <div id="messageViewContainer" class="message-view__scroll"><div class="transform-gpu">
           <div id="messageViewScroll" class="message-view__scroll__inner --audit-message-spacing --less-space"></div>
@@ -111,7 +115,7 @@ function taiFileGia(ten) {
 // Tạo một .chat-item theo khung soi được
 const gioHienTai = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
-window.taoTin = async function ({ me = false, ten = '', chu = '', file = null, anh = 0, gio = gioHienTai(), guiLuc = null, dName }) {
+window.taoTin = async function ({ me = false, ten = '', chu = '', file = null, anh = 0, poll = null, isPinned = false, gio = gioHienTai(), guiLuc = null, dName, quote = null }) {
   // id thật: bb_msg_id_<cliMsgId = lúc gửi, 13 chữ số> (soi 20/10)
   ++soTin;
   const ts = guiLuc ?? (tsCuoi = Math.max(Date.now(), tsCuoi + 1));
@@ -136,6 +140,14 @@ window.taoTin = async function ({ me = false, ten = '', chu = '', file = null, a
           </div>
         </div>
       </div><div></div></div></div>`;
+  } else if (poll) {
+    noiDung = `<div class="poll-message poll-card"><div class="poll-container">
+      <div class="poll-title poll-question">${poll.cauHoi || 'Khảo sát'}</div>
+      <div class="poll-options">
+        ${(poll.luaChon || []).map(opt => `<div class="poll-option poll-item">${opt}</div>`).join('')}
+      </div>
+      <div class="poll-status">${poll.trangThai || (poll.daChot ? 'Đã chốt' : 'Đang bình chọn')}</div>
+    </div></div>`;
   } else if (anh) {
     const src = await anhBlob('Hop lop 9h ngay 20/10/2026');
     noiDung = `<div class="chatImageMessage--audit img-msg-v2 photo-message-v2"><div class="img-msg-v2__bub"><div class="local-overlaying-message-status-wrapper"><div class="msg-select-overlay">
@@ -146,12 +158,15 @@ window.taoTin = async function ({ me = false, ten = '', chu = '', file = null, a
     noiDung = `<div class="text-message"><span class="text">${chu}</span></div>`;
   }
   const el = document.createElement('div');
-  el.className = `chat-item flx chat-item-audit chat-item-spacing${me ? ' me' : ''}`;
+  el.className = `chat-item flx chat-item-audit chat-item-spacing${me ? ' me' : ''}${isPinned ? ' is-pinned' : ''}`;
   el.innerHTML = `<div class="chat-content flx flx-col flx-cell chat-content-audit">
     ${ten ? `<div class="message-sender-name-content"><div class="truncate">${ten}</div></div>` : ''}
     <div id="${id}" class="chat-message chat-message-v2 wrap-message rotate-container${me ? ' me' : ''}" data-component="bubble-message">
       <div class="message-wrapper${me ? ' message-wrapper--me' : ''}"><div class="message-content-wrapper"><div class="message-content-render focused-background">
         <div class="${me ? 'me ' : ''}pin-react" data-component="message-content-view"><div data-id="div_DisabledTargetEventLayer"><div class="message-action">
+          ${isPinned ? '<div class="pin-icon">📌</div>' : ''}
+          ${quote && quote.dom === 'khoi' ? `<div class="message-quote-fragment"><div class="quote-name">${quote.nguoi}</div><div class="quote-content">${quote.chu}</div></div>` : ''}
+          ${quote && quote.dom === 'chu' ? `<div class="reply-head"><div>${quote.nguoi}</div><div>${quote.chu}</div></div>` : ''}
           ${noiDung}
           <div class="message-reaction-container"><div data-id="btn_SentMsg_React"><div class="emoji-list-wrapper hide-elist"><div class="reaction-emoji-list">
             <div class="reaction-emoji-icon"><span class="emoji-sizer emoji-outer">/-heart</span></div></div></div></div></div>
@@ -166,7 +181,8 @@ window.taoTin = async function ({ me = false, ten = '', chu = '', file = null, a
   // Dữ liệu React giả đúng chỗ của trang thật: fiber cha cấp 2 của .chat-message có props.data
   el.querySelector('.chat-message').__reactFiber$mau = { memoizedProps: {}, return: { memoizedProps: {}, return: { memoizedProps: { data: {
     msgId: String(9000000000 + soTin), cliMsgId: String(ts), sendDttm: String(ts), serverTime: String(ts),
-    fromUid: me ? '0' : String(1000000 + soTin), dName: dName !== undefined ? dName : (me ? 'Tôi' : ten)
+    fromUid: me ? '0' : String(1000000 + soTin), dName: dName !== undefined ? dName : (me ? 'Tôi' : ten),
+    ...(quote && quote.react !== false ? { quote: { fromD: quote.nguoi, msg: quote.chu, cliMsgId: quote.cliMsgId || '', ts: quote.cliMsgId ? Number(quote.cliMsgId) : 0, ownerId: '1' } } : {})
   } } } } };
   return el;
 };
@@ -219,6 +235,20 @@ window.datNhanGio = function (ten, soGio, khoaGio) {
     k.setAttribute('data-translate-inner', khoaGio);
     k.textContent = CHU_GIO[khoaGio] || 'ngày';
   }
+};
+
+// Đổi nội dung thanh ghim đầu nhóm
+window.doiGhim = function (chu, nguoi = 'Cô Lan') {
+  let bar = document.getElementById('thanhGhimNhom');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'thanhGhimNhom';
+    bar.className = 'pin-bar pin-bar-v2 flx flx-al-c';
+    bar.setAttribute('data-id', 'div_PinBar');
+    const header = document.getElementById('header');
+    header.parentNode.insertBefore(bar, header.nextSibling);
+  }
+  bar.innerHTML = `<span class="pin-bar-sender">${nguoi}: </span><span class="pin-bar-content">${chu}</span>`;
 };
 
 // Dòng có tin chưa đọc: huy hiệu số (tên class đoán theo Zalo)

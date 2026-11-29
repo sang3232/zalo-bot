@@ -65,6 +65,14 @@ test('Tin tự huỷ có link', loai('vào đây https://abc.xyz/x', { tuHuy: tr
 test('Tin tự huỷ không có tiền / link → không', loai('tin này tự huỷ nha', { tuHuy: true }), null);
 test('Tin bình thường', loai('Mai 7h kiểm tra 15 phút môn Toán'), null);
 test('Số điện thoại + "liên hệ" → không', loai('Có gì liên hệ cô 0903123456 nhé'), null);
+test('Ngụy trang "s.t.k" + "V.C.B" → vẫn bắt chuyen_tien mức cao',
+    [loai('Chuyển khoản vào s.t.k 190355551234 V.C.B 2 triệu giúp mình'),
+     xetLuaDao('Chuyển khoản vào s.t.k 190355551234 V.C.B 2 triệu giúp mình')?.muc],
+    ['chuyen_tien', 'cao']);
+test('Ngụy trang "o.t.p" → vẫn bắt otp', loai('Bạn ơi gửi giúp mình mã o.t.p vừa nhắn về'), 'otp');
+test('Ngụy trang "o t p" → vẫn bắt otp', loai('Cho mình xin mã o t p 6 số nha'), 'otp');
+test('Ngụy trang "x.a.c m.i.n.h" kèm link lạ → vẫn bắt link',
+    loai('Vào https://qua-tang-vn.xyz để x.a.c m.i.n.h nhận thưởng ngay'), 'link');
 
 // ---------- kiemTraLuaDao: ghi kho, báo, không lặp ----------
 const msg = (o) => ({ sender: 'Lớp 10A1', groupName: 'Lớp 10A1', isGroup: true, nguoiGui: 'Bạn Ba', content: '', ...o });
@@ -98,6 +106,7 @@ const m1 = kho.luuTin({ sender: 'Nhóm Dự Án', groupName: 'Nhóm Dự Án', i
 let r = xuLyThuHoi({ chat: 'Nhóm Dự Án', msgId: tId(ts1), live: true });
 test('Khung chat: đánh dấu đúng tin theo id', r.tin.map(t => t.ma), [m1]);
 test('… chữ gốc vẫn giữ trong kho', [kho.layTin(m1).noiDung, kho.layTin(m1).thuHoiLuc > 0], ['Thứ 6 nộp báo cáo lúc 9h', true]);
+test('Lọc "chỉ tin bị thu hồi" (Tra cứu tin / trợ lý)', kho.timTin({ chiThuHoi: true, gioiHan: 50 }).tin.map(t => t.ma), [m1]);
 test('… thấy lại (mở lại chat) → không đánh dấu lần nữa', xuLyThuHoi({ chat: 'Nhóm Dự Án', msgId: tId(ts1) }).tin.length, 0);
 
 // 2. Tin chỉ lưu từ thanh bên (không có id) → khớp theo giờ gửi trong id khung tin (±2 phút)

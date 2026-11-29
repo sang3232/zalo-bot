@@ -10,21 +10,32 @@ import { listTasks, createTask, updateTask, deleteTask } from './tasks.js';
 import { getHistory } from './history.js';
 import { getSecret, setSecret } from './store.js';
 import { getAiStatus, testConnection } from './ai.js';
+import { trangThaiLocalAi, epTatServer, epXaHangDoiBu, apDungCauHinhMoi } from './localai.js';
+import { thongKeAiUsage } from './aiusage.js';
+import { thongKeDuLieu } from './tietkiem.js';
 import { listDocs, getDoc, createDoc, updateDoc, deleteDoc, taiLenTaiLieu, MAX_UPLOAD_MB } from './tailieu.js';
-import { soanChiTiet } from './soanviec.js';
+import { soanChiTiet, gopCongViecBangAI, tachViecConBangAI } from './soanviec.js';
 import { listGhiNho, capNhatGhiNho, xoaGhiNho } from './ghinho.js';
 import * as kho from './kho.js';
 import { soTinDaBoQua, biCamDoc } from './camdoc.js';
 import { xoaDuLieuDoanChat } from './xoadulieu.js';
 import { trangThaiTuKhoiDong, datTuKhoiDong } from './tukhoidong.js';
-import { hoiTroLy, danhSachPhien, layPhien, xoaPhien } from './troly/vong.js';
+import { hoiTroLy, danhSachPhien, layPhien, xoaPhien, dungTroLy } from './troly/vong.js';
+import { listHoSo, themHoSo, suaHoSo, xoaHoSo } from './hoso.js';
+import { goiYHoSo } from './troly/goiyhoso.js';
 import { xuLyHanhDong, danhSachHanhDong } from './troly/hanhdong.js';
 import { docThoiDiem } from './troly/congcu.js';
-import { timFile, layFile, thongKeFile, docLai, moThuMucChua, quetVaLap, goiYSapXep, hoanTacLo } from './khofile.js';
+import { timFile, layFile, thongKeFile, docLai, moThuMucChua, quetVaLap, goiYSapXep, hoanTacLo, luuAnhTroLy, MAX_ANH_TRO_LY_MB, docAnhKho } from './khofile.js';
 import { deXuat } from './troly/hanhdong.js';
 import { taoBanTin, danhSachCanPhanHoi, boQuaPhanHoi } from './bantin.js';
 import { trangThaiAnDaXem, coTheTuMo } from './andaxem.js';
 import { docBuKhoangVang, khoangChuaDocBu, trangThaiDocBu, gioiHanDocBu } from './docbu.js';
+import { layTrangThaiTracNghiem, lamMoiCauHoi, traLoiCauHoi } from './tracnghiem.js';
+import { dsManhMoi, thongKeManhMoi, xuLyManhMoiThuCong } from './manhmoi.js';
+import { tomTatOnThi, chiTietOnThi, suaOnThi, lenKeHoachOn, soanCauHoi, themCauHoi, suaCauHoi, xoaCauHoi, ghiKetQua } from './onthi.js';
+import { kiemTraSucKhoeDOM, layBaoCaoDOMWatchdog } from './domwatchdog.js';
+import { layTrangZalo } from './autoplan.js';
+import { layViTriNguoiDung, tinhNgayLeTrongNam, layNgayLeSapToi, dongBoNgayLeVaoLich } from './ngayle.js';
 
 /**
  * Máy chủ giao diện quản lý.
@@ -52,12 +63,22 @@ const MODEL_ID = /^[A-Za-z0-9._\-:/~]{1,120}$/;
 const API_KEY_FORMAT = /^[\x21-\x7e]{20,300}$/;
 const TASK_PATH = /^\/api\/tasks\/([0-9a-f-]{36})$/;
 const TASK_DETAILS_PATH = /^\/api\/tasks\/([0-9a-f-]{36})\/details$/;
+const TASK_SUBTASKS_PATH = /^\/api\/tasks\/([0-9a-f-]{36})\/subtasks$/;
+const TASK_SUBTASKS_AI_PATH = /^\/api\/tasks\/([0-9a-f-]{36})\/subtasks\/suggest$/;
 const DOC_PATH = /^\/api\/docs\/([0-9a-f-]{36})$/;
 const SESSION_PATH = /^\/api\/agent\/sessions\/([0-9a-f-]{36})$/;
+const STOP_PATH = /^\/api\/agent\/stop\/([0-9a-f-]{36})$/;
+const HO_SO_PATH = /^\/api\/ho-so\/(\d{1,12})$/;
+const MAX_ANH_HOI = 4;
+const MAX_ASK_BODY_BYTES = Math.ceil(MAX_ANH_HOI * MAX_ANH_TRO_LY_MB * 1048576 * 4 / 3) + 64 * 1024;   // câu hỏi + tối đa 4 ảnh base64
 const ACTION_PATH = /^\/api\/agent\/actions\/(\d{1,12})$/;
 const MESSAGE_CONTEXT_PATH = /^\/api\/messages\/(\d{1,12})\/context$/;
 const SOURCE_PATH = /^\/api\/sources\/(T|V|TL|F):([\w-]{1,40})$/;
-const FILE_PATH = /^\/api\/files\/(\d{1,12})(?:\/(reveal|reread|to-doc))?$/;
+const FILE_PATH = /^\/api\/files\/(\d{1,12})(?:\/(reveal|reread|to-doc|anh))?$/;
+const QUIZ_ANSWER_PATH = /^\/api\/quiz\/([^/]{1,100})\/answer$/;
+// Góc ôn thi: mã bài thi = mã công việc (UUID); câu hỏi ôn = số
+const ON_THI_PATH = /^\/api\/on-thi\/([0-9a-f-]{36})(?:\/(ke-hoach|cau-hoi\/soan|cau-hoi|ket-qua))?$/;
+const ON_THI_CAU_PATH = /^\/api\/on-thi\/cau-hoi\/(\d{1,12})$/;
 
 // Kho mở không được (vd ổ đầy) thì giao diện vẫn chạy, chỉ thiếu phần kho
 function khoAnToan(ham, macDinh = null) {
@@ -173,6 +194,10 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
     bus.on('memory', m => broadcast('memory', m));
     bus.on('tro-ly', e => broadcast('tro-ly', e));                      // trợ lý: từng bước tra, xong, lỗi
     bus.on('tro-ly-hanh-dong', h => broadcast('tro-ly-hanh-dong', h));  // hành động chờ duyệt / đã xử lý
+    bus.on('ho-so', e => broadcast('ho-so', e));                        // hồ sơ "về bạn" / "ai là ai" đổi
+    bus.on('du-lieu-mang', d => broadcast('du-lieu-mang', d));          // đồng hồ dữ liệu trình duyệt bot (src/tietkiem.js)
+    bus.on('quiz', q => broadcast('quiz', q));                          // câu hỏi trắc nghiệm đổi
+    bus.on('on-thi', o => broadcast('on-thi', o));                      // Góc ôn thi: bài thi / lịch ôn / câu hỏi ôn đổi
     bus.on('kho-file', k => broadcast('kho-file', k));                  // kho file vừa đọc xong vài file
     bus.on('can-phan-hoi', ds => broadcast('can-phan-hoi', ds));        // danh sách tin cần Chủ nhân phản hồi đổi
     bus.on('an-da-xem', s => broadcast('an-da-xem', s));                // vừa chặn "đã xem" / tạm dừng tự mở chat
@@ -181,6 +206,8 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
     bus.on('status', s => broadcast('status', s));
     bus.on('config', c => broadcast('config', c));
     bus.on('ai', () => broadcast('ai', getAiStatus(loadConfig())));
+    bus.on('local-ai', s => broadcast('local-ai', s || trangThaiLocalAi(loadConfig())));
+    bus.on('ai-usage', u => broadcast('ai-usage', u));
     setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 25000).unref();
 
     async function handleApi(req, res, url) {
@@ -190,15 +217,46 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         if (method === 'GET' && route === '/api/state') {
             const config = loadConfig();
             return sendJson(res, 200, {
-                bot: getBotStatus(), ai: getAiStatus(config), config, tasks: listTasks(), docs: listDocs(), memory: listGhiNho(),
+                bot: getBotStatus(), ai: getAiStatus(config), localAi: trangThaiLocalAi(config), config, tasks: listTasks(), docs: listDocs(), memory: listGhiNho(),
                 kho: khoAnToan(() => kho.thongKe()),
+                aiUsage: khoAnToan(() => thongKeAiUsage()),
+                duLieuMang: khoAnToan(() => thongKeDuLieu(14)),
                 khoFile: khoAnToan(() => thongKeFile()),
                 canPhanHoi: khoAnToan(() => danhSachCanPhanHoi(), []), daBoQua: soTinDaBoQua(),
                 choDuyet: khoAnToan(() => danhSachHanhDong({ trangThai: 'cho', gioiHan: 20 }), []),
                 anDaXem: trangThaiAnDaXem(config),
                 docBu: khoAnToan(() => trangThaiDocBu()),
+                quiz: khoAnToan(() => layTrangThaiTracNghiem(), { cauHoi: [], choTraLoi: 0, daTraLoi: 0 }),
+                onThi: khoAnToan(() => tomTatOnThi(), { baiThi: [], sapToi: 0 }),
                 ...getHistory()
             });
+        }
+
+        if (method === 'GET' && route === '/api/ai/usage') {
+            const days = Math.max(1, Math.min(Number(url.searchParams.get('days')) || 14, 60));
+            return sendJson(res, 200, thongKeAiUsage({ ngayLimit: days }));
+        }
+
+        if (method === 'GET' && route === '/api/backup') {
+            const taiLieu = listDocs().map(d => {
+                try { return getDoc(d.id); } catch { return d; }
+            });
+            const payload = {
+                exportedAt: new Date().toISOString(),
+                app: 'Zalo Monitor',
+                config: loadConfig(),
+                tasks: listTasks(),
+                hoSo: khoAnToan(() => listHoSo(), []),
+                tracNghiem: khoAnToan(() => layTrangThaiTracNghiem({ autoSeed: false }).cauHoi, []),
+                taiLieu,
+                ghiNho: listGhiNho().daCo || []
+            };
+            const ngay = new Date().toISOString().slice(0, 10);
+            res.writeHead(200, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Content-Disposition': `attachment; filename="zalobot-backup-${ngay}.json"`
+            });
+            return res.end(JSON.stringify(payload, null, 2) + '\n');
         }
 
         if (method === 'GET' && route === '/api/events') {
@@ -213,7 +271,9 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             const config = saveConfig(await readBody(req));
             bus.emit('config', config);
             bus.emit('ai');
-            return sendJson(res, 200, { config });
+            const localAi = await apDungCauHinhMoi().catch(() => trangThaiLocalAi(config));
+            bus.emit('local-ai', localAi);
+            return sendJson(res, 200, { config, localAi });
         }
 
         if (method === 'PUT' && route === '/api/openrouter/key') {
@@ -237,23 +297,108 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             return sendJson(res, 200, await testConnection(useModel));
         }
 
+        if (method === 'GET' && route === '/api/local-ai') {
+            return sendJson(res, 200, { localAi: trangThaiLocalAi(loadConfig()) });
+        }
+        if (method === 'POST' && route === '/api/local-ai/pause') {
+            const body = await readBody(req).catch(() => ({}));
+            const cur = loadConfig();
+            const paused = typeof body?.paused === 'boolean' ? body.paused : !cur.localAi?.tamDungThuCong;
+            const config = saveConfig({ localAi: { tamDungThuCong: paused } });
+            if (paused) await epTatServer().catch(() => false);
+            const localAi = await apDungCauHinhMoi().catch(() => trangThaiLocalAi(config));
+            bus.emit('config', config);
+            bus.emit('local-ai', localAi);
+            return sendJson(res, 200, { config, localAi });
+        }
+        if (method === 'POST' && route === '/api/local-ai/unload') {
+            const unloaded = await epTatServer();
+            const localAi = trangThaiLocalAi(loadConfig());
+            bus.emit('local-ai', localAi);
+            return sendJson(res, 200, { unloaded, localAi });
+        }
+        if (method === 'POST' && route === '/api/local-ai/drain') {
+            const result = await epXaHangDoiBu();
+            const localAi = trangThaiLocalAi(loadConfig());
+            bus.emit('local-ai', localAi);
+            return sendJson(res, 200, { ok: true, result, localAi });
+        }
+        if (method === 'POST' && route === '/api/local-ai/test') {
+            const body = await readBody(req).catch(() => ({}));
+            const cur = loadConfig();
+            const model = typeof body?.model === 'string' && MODEL_ID.test(body.model.trim())
+                ? body.model.trim()
+                : (cur.localAi?.model || 'bonsai-2.5-27b');
+            return sendJson(res, 200, await testConnection(model));
+        }
+
         if (method === 'POST' && route === '/api/tasks') {
             return sendJson(res, 201, { task: createTask(await readBody(req), { type: 'manual' }) });
         }
 
+        // Gộp nhiều việc cũ: AI tổng hợp nội dung, xoá toàn bộ việc cũ và tạo 1 việc mới
+        if (method === 'POST' && route === '/api/tasks/merge') {
+            const { ids } = await readBody(req);
+            if (!Array.isArray(ids) || ids.length < 2 || ids.length > 15 || !ids.every(x => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x.trim()))) {
+                throw new HttpError(400, 'Chọn 2–15 công việc hợp lệ để gộp');
+            }
+            return sendJson(res, 200, await gopCongViecBangAI(ids.map(x => x.trim())));
+        }
+
+        // Tự động dọn dẹp các sự kiện đã kết thúc
+        if (method === 'POST' && route === '/api/events/cleanup') {
+            const { quetVaXoaSuKienKetThuc } = await import('./sukien.js');
+            const r = quetVaXoaSuKienKetThuc(new Date(), loadConfig());
+            return sendJson(res, 200, { ok: true, daXoa: r.daXoa });
+        }
+
         const taskMatch = route.match(TASK_PATH);
         if (taskMatch && method === 'PATCH') {
-            return sendJson(res, 200, { task: updateTask(taskMatch[1], await readBody(req), { boiNguoiDung: true }) });
+            const body = await readBody(req);
+            const { hoanThanhCon, ...patch } = body;
+            const prevParentId = listTasks().find(x => x.id === taskMatch[1])?.parentId || null;
+            const task = updateTask(taskMatch[1], patch, { boiNguoiDung: true, hoanThanhCon: Boolean(hoanThanhCon) });
+            const relatedParentId = task.parentId || prevParentId;
+            const parent = relatedParentId ? listTasks().find(t => t.id === relatedParentId) || null : null;
+            return sendJson(res, 200, {
+                task,
+                ...(parent ? { parent } : {}),
+                ...(hoanThanhCon ? { children: listTasks().filter(t => t.parentId === task.id) } : {})
+            });
         }
         if (taskMatch && method === 'DELETE') {
-            deleteTask(taskMatch[1]);
-            return sendJson(res, 200, { ok: true });
+            const cascade = url.searchParams.get('cascade') === '1';
+            const prevParentId = listTasks().find(x => x.id === taskMatch[1])?.parentId || null;
+            const { deletedIds } = deleteTask(taskMatch[1], { xoaViecCon: cascade });
+            const parent = prevParentId ? listTasks().find(t => t.id === prevParentId) || null : null;
+            return sendJson(res, 200, parent ? { ok: true, deletedIds, parent } : { ok: true, deletedIds });
         }
 
         // Nút "Soạn chi tiết": AI đọc lại hội thoại + tài liệu cho một công việc
         const detailsMatch = route.match(TASK_DETAILS_PATH);
         if (detailsMatch && method === 'POST') {
-            return sendJson(res, 200, { task: await soanChiTiet(detailsMatch[1], { thuCong: true }) });
+            const updated = await soanChiTiet(detailsMatch[1], { thuCong: true });
+            const deletedIds = updated && updated.id !== detailsMatch[1]
+                ? (updated.source?.mergedIds || updated.source?.mergedFrom?.map(x => x.id) || [detailsMatch[1]])
+                : [];
+            return sendJson(res, 200, { task: updated, deletedIds });
+        }
+
+        // Tạo công việc con trực tiếp dưới một công việc lớn
+        const subtasksMatch = route.match(TASK_SUBTASKS_PATH);
+        if (subtasksMatch && method === 'POST') {
+            const parentId = subtasksMatch[1];
+            const body = await readBody(req);
+            const task = createTask({ ...body, parentId }, { type: 'manual' });
+            const parent = listTasks().find(t => t.id === parentId) || null;
+            return sendJson(res, 201, { task, parent });
+        }
+
+        // AI gợi ý và tạo các công việc con từ một công việc lớn
+        const subtasksAiMatch = route.match(TASK_SUBTASKS_AI_PATH);
+        if (subtasksAiMatch && method === 'POST') {
+            const result = await tachViecConBangAI(subtasksAiMatch[1]);
+            return sendJson(res, 201, result);
         }
 
         // Tài liệu cho AI (thời khoá biểu, ghi chú về các nhóm...)
@@ -305,9 +450,11 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             } catch (e) {
                 throw new HttpError(400, e.message);
             }
+            const gioiHan = Math.max(1, Math.min(Number(q.get('limit')) || 50, 200));
+            const offset = Math.max(0, Math.floor(Number(q.get('offset')) || 0));
             const kq = kho.timTin({
                 doanChat: chu('chat', 200), nguoiGui: chu('nguoi', 200), tuKhoa: chu('q', 200), tu, den,
-                chiKhan: q.get('khan') === '1', gioiHan: Math.min(Number(q.get('limit')) || 100, 300),
+                chiKhan: q.get('khan') === '1', chiThuHoi: q.get('thuhoi') === '1', offset, gioiHan,
                 thuTu: q.get('order') === 'old' ? 'cu_truoc' : 'moi_truoc', boQuaChat: loadConfig().camDoc
             });
             return sendJson(res, 200, kq);
@@ -320,7 +467,7 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         if (ctxMatch && method === 'GET') {
             const q = kho.quanhTin(ctxMatch[1], 10, 10);
             if (!q || biCamDoc(q.goc.doanChat)) throw new HttpError(404, 'Không tìm thấy tin');
-            return sendJson(res, 200, q);
+            return sendJson(res, 200, { ...q, traLoi: khoAnToan(() => kho.cacTinTraLoi(q.goc.ma, 20), []) });
         }
 
         // Nguồn trích dẫn trong câu trả lời của trợ lý ([T:123], [V:ab12cd], [TL:ab12cd], [F:12])
@@ -333,7 +480,13 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
                 return sendJson(res, 200, { loai: 'tin', ...q });
             }
             if (loai === 'V') {
-                const ds = listTasks().filter(t => t.id.startsWith(ma.toLowerCase()));
+                const prefix = ma.toLowerCase();
+                let ds = listTasks().filter(t => t.id.startsWith(prefix));
+                if (!ds.length) {
+                    ds = listTasks().filter(t =>
+                        (t.source?.mergedIds || []).some(id => String(id).startsWith(prefix))
+                        || (t.source?.mergedFrom || []).some(m => String(m.id || '').startsWith(prefix)));
+                }
                 if (ds.length !== 1) throw new HttpError(404, 'Không tìm thấy công việc (có thể đã bị xoá)');
                 return sendJson(res, 200, { loai: 'viec', task: ds[0] });
             }
@@ -355,11 +508,27 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         if (method === 'GET' && route === '/api/files') {
             const q = url.searchParams;
             const chu = (k, n) => String(q.get(k) || '').trim().slice(0, n) || undefined;
+            const gioiHan = Math.max(1, Math.min(Number(q.get('limit')) || 30, 200));
+            const offset = Math.max(0, Math.floor(Number(q.get('offset')) || 0));
+            const baoGomRac = q.get('rac') === '1' || q.get('rac') === 'true' || chu('tt', 20) === 'rac';
             const kq = timFile({
                 tuKhoa: chu('q', 200), doanChat: chu('chat', 200), nguon: chu('nguon', 20), trangThai: chu('tt', 20),
-                gioiHan: Math.min(Number(q.get('limit')) || 100, 300), boQuaChat: loadConfig().camDoc
+                baoGomRac,
+                offset, gioiHan, boQuaChat: loadConfig().camDoc
             });
             return sendJson(res, 200, { ...kq, thongKe: thongKeFile() });
+        }
+        if (method === 'POST' && route === '/api/files/mark-junk') {
+            const { ma, laRac } = await readBody(req);
+            const id = Number(ma);
+            if (!Number.isInteger(id)) throw new HttpError(400, 'Mã file không hợp lệ');
+            const d = moKho();
+            if (laRac) {
+                d.prepare("UPDATE file SET trang_thai = 'rac', ly_do = 'Chủ nhân chuyển vào nhóm rác' WHERE id = ?").run(id);
+            } else {
+                d.prepare("UPDATE file SET trang_thai = 'cho', ly_do = 'Chủ nhân khôi phục từ nhóm rác' WHERE id = ?").run(id);
+            }
+            return sendJson(res, 200, { ok: true, ma: id, trangThai: laRac ? 'rac' : 'cho' });
         }
         if (method === 'POST' && route === '/api/files/rescan') {
             return sendJson(res, 200, await quetVaLap());
@@ -387,6 +556,13 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
                 const { chu, ...thongTin } = f;
                 return sendJson(res, 200, { file: { ...thongTin, xemTruoc: chu.slice(0, 5000) } });
             }
+            // Ảnh trong Kho file (ảnh gửi kèm câu hỏi trợ lý, ảnh trong tin) — chỉ đuôi ảnh, đường dẫn đã kiểm trong data/
+            if (method === 'GET' && viec === 'anh') {
+                const { file: fa, mime, b64 } = docAnhKho(id);
+                const buf = Buffer.from(b64, 'base64');
+                res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=86400', 'Content-Disposition': `inline; filename="anh-${fa.ma}"` });
+                return res.end(buf);
+            }
             if (method === 'POST' && viec === 'reveal') {
                 moThuMucChua(id);
                 return sendJson(res, 200, { ok: true });
@@ -410,7 +586,7 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         // Bản tin ngay (nút trên trang Trợ lý) + tin cần phản hồi (Tổng quan)
         if (method === 'POST' && route === '/api/digest') {
             const { buoi } = await readBody(req);
-            const kq = await taoBanTin({ buoi: buoi === 'toi' ? 'toi' : buoi === 'sang' ? 'sang' : (new Date().getHours() < 15 ? 'sang' : 'toi') });
+            const kq = await taoBanTin({ buoi: buoi === 'toi' ? 'toi' : buoi === 'sang' ? 'sang' : (new Date().getHours() < 15 ? 'sang' : 'toi'), thuCong: true });
             return sendJson(res, 200, { phienId: kq.phienId, cauNgan: kq.cauNgan });
         }
         if (method === 'GET' && route === '/api/attention') {
@@ -425,10 +601,107 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
 
         // Trợ lý: hỏi (chạy lâu — từng bước tra đẩy qua sự kiện "tro-ly"), phiên, hành động chờ duyệt
         if (method === 'POST' && route === '/api/agent/ask') {
-            const body = await readBody(req);
+            const body = await readBody(req, MAX_ASK_BODY_BYTES);
             const phien = typeof body.phien === 'string' && /^[0-9a-f-]{36}$/.test(body.phien) ? body.phien : null;
-            const kq = await hoiTroLy({ cauHoi: typeof body.cau_hoi === 'string' ? body.cau_hoi : '', phienId: phien });
+            const dsAnh = body.anh === undefined ? [] : body.anh;
+            if (!Array.isArray(dsAnh) || dsAnh.length > MAX_ANH_HOI) throw new HttpError(400, `Gửi tối đa ${MAX_ANH_HOI} ảnh mỗi câu hỏi`);
+            if (!dsAnh.every(a => a && typeof a === 'object' && typeof a.b64 === 'string' && typeof a.mime === 'string')) throw new HttpError(400, 'Ảnh không hợp lệ');
+            // Ảnh lưu vào Kho file trước (data/files/tro_ly) → trợ lý trích được [F:số], hỏi lại sau được
+            const anh = dsAnh.map(a => luuAnhTroLy({ ten: typeof a.ten === 'string' ? a.ten : '', mime: a.mime, b64: a.b64 }));
+            const kq = await hoiTroLy({ cauHoi: typeof body.cau_hoi === 'string' ? body.cau_hoi : '', phienId: phien, anh });
             return sendJson(res, 200, { ...kq, hanhDong: danhSachHanhDong({ phien: kq.phienId }) });
+        }
+        const stopMatch = route.match(STOP_PATH);
+        if (stopMatch && method === 'POST') {
+            return sendJson(res, 200, { dung: dungTroLy(stopMatch[1]) });
+        }
+
+        // Hồ sơ "về bạn" / "ai là ai" (src/hoso.js) — sửa tay; gợi ý từ tin nhắn thành thẻ chờ duyệt
+        if (method === 'GET' && route === '/api/ho-so') {
+            return sendJson(res, 200, { items: listHoSo() });
+        }
+        if (method === 'POST' && route === '/api/ho-so') {
+            return sendJson(res, 201, themHoSo(await readBody(req), 'tay'));
+        }
+        if (method === 'POST' && route === '/api/ho-so/goi-y') {
+            return sendJson(res, 200, await goiYHoSo());
+        }
+        const hoSoMatch = route.match(HO_SO_PATH);
+        if (hoSoMatch && method === 'PUT') {
+            return sendJson(res, 200, { muc: suaHoSo(Number(hoSoMatch[1]), await readBody(req)) });
+        }
+        if (hoSoMatch && method === 'DELETE') {
+            xoaHoSo(Number(hoSoMatch[1]));
+            return sendJson(res, 200, { ok: true });
+        }
+        // DOM Watchdog: theo dõi sức khỏe bộ chọn DOM của Zalo Web
+        if (method === 'GET' && route === '/api/dom-watchdog') {
+            return sendJson(res, 200, layBaoCaoDOMWatchdog());
+        }
+        if (method === 'POST' && route === '/api/dom-watchdog/check') {
+            const report = await kiemTraSucKhoeDOM(layTrangZalo?.());
+            return sendJson(res, 200, report);
+        }
+
+        // Câu hỏi trắc nghiệm nhanh ("tôi là ai", lớp, tổ, nhóm, tham gia sự kiện)
+        if (method === 'GET' && route === '/api/quiz') {
+            return sendJson(res, 200, layTrangThaiTracNghiem());
+        }
+        if (method === 'POST' && route === '/api/quiz/refresh') {
+            return sendJson(res, 200, lamMoiCauHoi());
+        }
+        const quizMatch = route.match(QUIZ_ANSWER_PATH);
+        if (quizMatch && method === 'POST') {
+            let id;
+            try { id = decodeURIComponent(quizMatch[1]); } catch { throw new HttpError(400, 'Mã câu hỏi không hợp lệ'); }
+            return sendJson(res, 200, traLoiCauHoi(id, await readBody(req)));
+        }
+        // Hệ manh mối 2 pha (src/manhmoi.js)
+        if (method === 'GET' && route === '/api/manh-moi') {
+            const urlObj = new URL(req.url, 'http://localhost');
+            return sendJson(res, 200, {
+                items: dsManhMoi({
+                    trangThai: urlObj.searchParams.get('trangThai') || 'tat_ca',
+                    tuKhoa: urlObj.searchParams.get('tuKhoa') || '',
+                    gioiHan: Number(urlObj.searchParams.get('gioiHan')) || 50
+                }),
+                thongKe: thongKeManhMoi()
+            });
+        }
+        const mmMatch = route.match(/^\/api\/manh-moi\/([a-f0-9-]{6,36})\/action$/i);
+        if (mmMatch && method === 'POST') {
+            const b = await readBody(req);
+            const r = xuLyManhMoiThuCong(mmMatch[1], b.hanhDong || b.action, { ghiChu: b.ghiChu || '' });
+            if (!r.ok) throw new HttpError(400, r.error || 'Không xử lý được manh mối');
+            return sendJson(res, 200, r);
+        }
+        // Góc ôn thi (src/onthi.js)
+        if (method === 'GET' && route === '/api/on-thi') {
+            return sendJson(res, 200, tomTatOnThi());
+        }
+        const onThiCau = route.match(ON_THI_CAU_PATH);
+        if (onThiCau && method === 'PUT') {
+            return sendJson(res, 200, { cauHoi: suaCauHoi(Number(onThiCau[1]), await readBody(req)) });
+        }
+        if (onThiCau && method === 'DELETE') {
+            xoaCauHoi(Number(onThiCau[1]));
+            return sendJson(res, 200, { ok: true });
+        }
+        const onThi = route.match(ON_THI_PATH);
+        if (onThi) {
+            const [, viecId, phan] = onThi;
+            if (!phan && method === 'GET') return sendJson(res, 200, chiTietOnThi(viecId));
+            if (!phan && method === 'PUT') return sendJson(res, 200, { baiThi: suaOnThi(viecId, await readBody(req)) });
+            if (phan === 'ke-hoach' && method === 'POST') {
+                const b = await readBody(req);
+                return sendJson(res, 200, await lenKeHoachOn(viecId, { gio: b.gio, soBuoi: b.soBuoi }));
+            }
+            if (phan === 'cau-hoi/soan' && method === 'POST') {
+                const b = await readBody(req);
+                return sendJson(res, 200, await soanCauHoi(viecId, { soCau: b.soCau }));
+            }
+            if (phan === 'cau-hoi' && method === 'POST') return sendJson(res, 201, { cauHoi: themCauHoi(viecId, await readBody(req)) });
+            if (phan === 'ket-qua' && method === 'POST') return sendJson(res, 200, ghiKetQua(viecId, (await readBody(req)).ketQua));
         }
         if (method === 'GET' && route === '/api/agent/sessions') {
             return sendJson(res, 200, { sessions: danhSachPhien() });
@@ -491,6 +764,30 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             const { bat } = await readBody(req);
             if (typeof bat !== 'boolean') throw new HttpError(400, 'Thiếu lựa chọn bật / tắt');
             return sendJson(res, 200, { autostart: await datTuKhoiDong(bat) });
+        }
+
+        // Ngày lễ & kỳ nghỉ trong năm theo vị trí người dùng
+        if (method === 'GET' && route === '/api/holidays') {
+            const q = url.searchParams;
+            const vt = layViTriNguoiDung();
+            const nam = Number(q.get('nam')) || new Date().getFullYear();
+            const quocGia = (q.get('quocGia') || vt.quocGia || 'VN').toUpperCase();
+            const tinhThanh = q.get('tinhThanh') ?? vt.tinhThanh ?? '';
+            return sendJson(res, 200, {
+                viTri: vt,
+                nam,
+                holidays: tinhNgayLeTrongNam(nam, { quocGia, tinhThanh }),
+                sapToi: layNgayLeSapToi(60)
+            });
+        }
+        if (method === 'POST' && route === '/api/holidays/sync') {
+            const body = await readBody(req);
+            const nam = body.nam ? Number(body.nam) : null;
+            const quocGia = body.quocGia ? String(body.quocGia) : null;
+            const tinhThanh = body.tinhThanh !== undefined ? String(body.tinhThanh) : null;
+            const ghiDe = body.ghiDe === true;
+            const ketQua = dongBoNgayLeVaoLich({ nam, quocGia, tinhThanh, ghiDe, silent: false });
+            return sendJson(res, 200, { ok: true, ketQua });
         }
 
         if (method === 'POST' && route === '/api/test-message') {

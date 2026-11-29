@@ -35,6 +35,26 @@ const TEST_KEY = 'sk-or-v1-test-key-ghinho-0123456789';
 const mockRequests = [];
 let quanHe = { quan_he: 'moi', ma_viec_lien_quan: '', do_chac_quan_he: 0, ly_do_quan_he: '' };
 let thoiGian = { ngay: '', gio: '', do_chac_thoi_gian: 0 };
+let extraChiTiet = {};
+let gopMock = {
+    tieu_de: 'Đóng quỹ lớp HK1 (gộp)',
+    tom_tat: 'Tổng hợp đóng quỹ lớp HK1.',
+    viec_can_lam: ['Chuẩn bị 200k', 'Nộp tại phòng 204'],
+    thoi_gian: '',
+    dia_diem: 'Phòng 204',
+    nguoi_lien_quan: 'Bạn Lan',
+    can_chuan_bi: ['200k'],
+    tu_tai_lieu: [],
+    con_thieu: [],
+    ngay: '',
+    ngay_ket_thuc: '',
+    gio: '',
+    gio_ket_thuc: '',
+    do_chac_thoi_gian: 0,
+    uu_tien: 'medium',
+    ghi_chu_gop: 'AI tổng hợp: Đóng quỹ lớp 200k cho bạn Lan tại phòng 204.',
+    ly_do_gop: 'Cùng là việc đóng quỹ lớp'
+};
 const mock = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -47,8 +67,12 @@ const mock = http.createServer(async (req, res) => {
     } else if (schema === 'chi_tiet_viec') {
         answer = {
             tieu_de: 'Xử lý hoá đơn tháng 10', tom_tat: 'Chị Mai giao xử lý hoá đơn tháng 10.', viec_can_lam: ['Đối chiếu hoá đơn', 'Gửi chị Mai'],
-            thoi_gian: '', dia_diem: '', nguoi_lien_quan: 'Chị Mai', can_chuan_bi: [], tu_tai_lieu: [], con_thieu: [], ...thoiGian, ...quanHe
+            thoi_gian: '', dia_diem: '', nguoi_lien_quan: 'Chị Mai', can_chuan_bi: [], tu_tai_lieu: [], con_thieu: [],
+            ngay_ket_thuc: '', gio_ket_thuc: '', cac_ma_viec_trung: [], ghi_chu_gop: '',
+            ...thoiGian, ...quanHe, ...extraChiTiet
         };
+    } else if (schema === 'gop_cong_viec') {
+        answer = { ...gopMock };
     } else {
         const ds = JSON.parse(body.messages?.at(-1)?.content).tin_nhan || [];
         answer = { ket_qua: ds.map(t => ({ id: t.id, urgent: false, reason: 'Tin thường', task: null })) };
@@ -65,7 +89,7 @@ const { bus } = await import('../src/bus.js');
 const { addMessage } = await import('../src/history.js');
 const { createTask, deleteTask, listTasks } = await import('../src/tasks.js');
 const gn = await import('../src/ghinho.js');
-const { soanChiTiet, viecCoTheLienQuan } = await import('../src/soanviec.js');
+const { soanChiTiet, viecCoTheLienQuan, gopCongViecBangAI } = await import('../src/soanviec.js');
 const { handleMessage } = await import('../src/pipeline.js');
 const { startServer } = await import('../src/server.js');
 setSecret('openrouterApiKey', TEST_KEY);
@@ -122,7 +146,7 @@ test('danh sách: đã có ghi nhớ + đoạn chat chưa có', [ds.daCo.map(x =
 // Ghi nhớ đi kèm khi AI xét tin khẩn
 truoc = mockRequests.length;
 await handleMessage({ ...kt, nguoiGui: 'Chị Mai', content: 'Mọi người nhớ deadline nhé' });
-const xet = mockRequests.slice(truoc).find(b => !b.response_format?.json_schema);
+const xet = mockRequests.slice(truoc).find(b => b.response_format?.json_schema?.name === 'phan_tich_tin');
 test('AI xét tin nhận ghi nhớ của đoạn chat', JSON.parse(xet.messages[1].content).ghi_nho_doan_chat?.['Nhóm Kế toán']?.startsWith('Nhóm kế toán'), true);
 
 // ---------- Việc trùng / liên quan ----------
@@ -147,19 +171,38 @@ deleteTask(daHuy.id);
 const { noiLienQuan } = await import('../src/tasks.js');
 noiLienQuan(noiVoiMoi.id, moi.id);
 
-// a) Trùng, đủ chắc → gộp việc MỚI vào việc CŨ
+// a) Trùng, đủ chắc → XOÁ các việc cũ và AI tạo 1 việc MỚI bao gồm nội dung cũ
 const ma = [...viecCoTheLienQuan(timViec(moi.id))].findIndex(t => t.id === cu.id) + 1;
 quanHe = { quan_he: 'trung', ma_viec_lien_quan: `V${ma}`, do_chac_quan_he: 0.9, ly_do_quan_he: 'Cùng việc xử lý hoá đơn chị Mai giao' };
+extraChiTiet = { ghi_chu_gop: 'AI tổng hợp: Đối chiếu hoá đơn tháng 10 giúp chị Mai, hạn thứ Năm.' };
 const gop = await soanChiTiet(moi.id);
+extraChiTiet = {};
 user = ganNhat('chi_tiet_viec').messages[1].content;
-test('lời dặn có VIỆC ĐANG CÓ và GHI NHỚ VỀ ĐOẠN CHAT', [user.includes('VIỆC ĐANG CÓ'), user.includes(`V${ma} | Kiểm tra hoá đơn`), user.includes('GHI NHỚ VỀ ĐOẠN CHAT')], [true, true, true]);
-test('gộp: giữ việc cũ, xoá việc mới', [gop.id, !!timViec(moi.id)], [cu.id, false]);
-test('gộp: bổ sung hạn chót việc cũ còn thiếu', gop.due, sau(3));
-test('gộp: AI đặt tên cho việc gộp', gop.title, 'Xử lý hoá đơn tháng 10');
-test('gộp: ghi lại lời nhắc của việc bị gộp', gop.note.includes('🔁 Gộp việc trùng') && gop.note.includes('“Xử lý hoá đơn vào thứ 5 nha em”'), true);
-test('gộp: chi tiết ghi lý do gộp', gop.chiTiet.daDoi[0], 'Gộp việc trùng: "Xử lý hoá đơn vào thứ Năm" — Cùng việc xử lý hoá đơn chị Mai giao');
-test('gộp: việc đang nối với việc bị xoá chuyển sang nối với việc giữ', [timViec(noiVoiMoi.id).lienQuan, timViec(cu.id).lienQuan], [[cu.id], [noiVoiMoi.id]]);
-test('gộp: báo lên giao diện', thongBao.at(-1)?.kind, 'merged');
+test('lời dặn có VIỆC ĐANG CÓ (kèm nội dung cũ) và GHI NHỚ VỀ ĐOẠN CHAT',
+    [user.includes('VIỆC ĐANG CÓ'), user.includes(`V${ma} | Kiểm tra hoá đơn`), user.includes('Kiểm tra hoá đơn giúp chị'), user.includes('GHI NHỚ VỀ ĐOẠN CHAT')],
+    [true, true, true, true]);
+test('gộp: xoá cả việc cũ lẫn việc mới, AI tạo 1 việc hoàn toàn mới',
+    [gop.id !== cu.id && gop.id !== moi.id, !!timViec(cu.id), !!timViec(moi.id), !!timViec(gop.id)],
+    [true, false, false, true]);
+test('gộp: việc mới giữ hạn chót đầy đủ & tiêu đề AI tổng hợp', [gop.due, gop.title], [sau(3), 'Xử lý hoá đơn tháng 10']);
+test('gộp: ghi chú việc mới gồm tổng hợp AI + đầy đủ nội dung các việc cũ',
+    [
+        gop.note.includes('AI tổng hợp: Đối chiếu hoá đơn tháng 10 giúp chị Mai, hạn thứ Năm.'),
+        gop.note.includes('Kiểm tra hoá đơn') && gop.note.includes('Kiểm tra hoá đơn giúp chị'),
+        gop.note.includes('Xử lý hoá đơn vào thứ Năm') && gop.note.includes('Xử lý hoá đơn vào thứ 5 nha em')
+    ],
+    [true, true, true]);
+test('gộp: chi tiết và nguồn ghi nhận đủ các việc cũ đã xoá',
+    [
+        gop.chiTiet.daDoi[0],
+        gop.source?.mergedFrom?.length,
+        gop.source?.mergedIds?.includes(cu.id) && gop.source?.mergedIds?.includes(moi.id)
+    ],
+    ['Gộp 2 việc cũ thành việc mới: "Kiểm tra hoá đơn", "Xử lý hoá đơn vào thứ Năm" — Cùng việc xử lý hoá đơn chị Mai giao', 2, true]);
+test('gộp: việc đang nối với việc cũ chuyển sang nối với việc mới',
+    [timViec(noiVoiMoi.id).lienQuan, timViec(gop.id).lienQuan],
+    [[gop.id], [noiVoiMoi.id]]);
+test('gộp: báo lên giao diện trỏ tới việc mới', [thongBao.at(-1)?.kind, thongBao.at(-1)?.taskId], ['merged', gop.id]);
 
 // b) Liên quan → nối hai chiều, không gộp
 quanHe = { quan_he: 'lien_quan', ma_viec_lien_quan: 'V1', do_chac_quan_he: 0.9, ly_do_quan_he: 'Cùng đợt quyết toán' };
@@ -191,7 +234,16 @@ test('mã không tồn tại → không gộp, không nối', [!!timViec(khacCha
 deleteTask(a1.id);
 test('xoá việc → gỡ liên kết ở việc khác', [timViec(a2.id).lienQuan, timViec(tay.id).lienQuan], [[], []]);
 
-// g) Tắt gộp → không gửi VIỆC ĐANG CÓ
+// g) Không gộp / nối nhầm giữa việc lớn và việc con của chính nó
+const parentLienQuan = createTask({ title: 'Chuẩn bị hội thao trường', note: 'Việc lớn' }, nguon({ content: 'Chuẩn bị hội thao trường' }));
+const childLienQuan = createTask({ title: 'Chuẩn bị đồng phục hội thao trường', parentId: parentLienQuan.id }, nguon({ content: 'Chuẩn bị đồng phục hội thao trường' }));
+const uvCha = viecCoTheLienQuan(timViec(parentLienQuan.id)).map(t => t.id);
+const uvCon = viecCoTheLienQuan(timViec(childLienQuan.id)).map(t => t.id);
+test('viecCoTheLienQuan loại bỏ quan hệ việc lớn <-> việc con trực tiếp của nhau',
+    [uvCha.includes(childLienQuan.id), uvCon.includes(parentLienQuan.id)],
+    [false, false]);
+
+// h) Tắt gộp → không gửi VIỆC ĐANG CÓ
 const cfg = JSON.parse(fs.readFileSync(process.env.ZALOBOT_CONFIG, 'utf-8'));
 cfg.taskDetails.mergeDuplicates = false;
 fs.writeFileSync(process.env.ZALOBOT_CONFIG, JSON.stringify(cfg));
@@ -221,6 +273,109 @@ test('DELETE /api/memory', (await goiApi('DELETE', '/api/memory', { chat: 'Chị
 test('xoá ghi nhớ không có → 404', (await goiApi('DELETE', '/api/memory', { chat: 'Chị Hoa' })).status, 404);
 const luu = await goiApi('PUT', '/api/config', { taskDetails: { mergeDuplicates: true }, chatMemory: { enabled: false } });
 test('lưu cài đặt gộp việc / ghi nhớ', [luu.data.config?.taskDetails.mergeDuplicates, luu.data.config?.chatMemory.enabled], [true, false]);
+
+// h) Gộp nhiều việc một lượt qua cac_ma_viec_trung + kế thừa priority / dueEnd + chặn tạo lại qua dedupeKeys
+const chatTongKet = { type: 'zalo', sender: 'Ban Tổ Chức', chat: 'Ban Tổ Chức', group: 'Ban Tổ Chức', nguoiGui: 'Anh Minh' };
+const tk1 = createTask({ title: 'Chuẩn bị tổng kết quỹ', note: 'Chi tiết cũ 1: chuẩn bị biên bản' }, { ...chatTongKet, dedupeKey: 'dk-tk-1', content: 'Chuẩn bị biên bản tổng kết' });
+await sleep(5);
+const tk2 = createTask({ title: 'Chốt danh sách tổng kết', due: sau(2), dueEnd: sau(4), priority: 'high', note: 'Chi tiết cũ 2: chốt danh sách' }, { ...chatTongKet, dedupeKey: 'dk-tk-2', content: 'Chốt danh sách người tham dự' });
+await sleep(5);
+const tk3 = createTask({ title: 'In tài liệu tổng kết', note: 'Chi tiết cũ 3: in 30 bộ' }, { ...chatTongKet, content: 'In tài liệu cho buổi tổng kết' });
+const uvTk = viecCoTheLienQuan(timViec(tk3.id));
+const maTk1 = uvTk.findIndex(t => t.id === tk1.id) + 1;
+const maTk2 = uvTk.findIndex(t => t.id === tk2.id) + 1;
+quanHe = { quan_he: 'trung', ma_viec_lien_quan: `V${maTk1}`, cac_ma_viec_trung: [`V${maTk1}`, `V${maTk2}`], do_chac_quan_he: 0.95, ly_do_quan_he: 'Cùng đợt tổng kết năm' };
+extraChiTiet = { tieu_de: 'Tổng kết cuối năm (3 ngày)', ghi_chu_gop: 'AI tổng hợp đủ 3 khâu chuẩn bị tổng kết.' };
+const gop3 = await soanChiTiet(tk3.id);
+quanHe = { quan_he: 'moi', ma_viec_lien_quan: '', do_chac_quan_he: 0, ly_do_quan_he: '' };
+extraChiTiet = {};
+test('gộp nhiều việc một lượt: xoá hết 3 việc cũ, tạo 1 việc mới giữ đủ nội dung + priority + dueEnd',
+    [
+        gop3.title,
+        !timViec(tk1.id) && !timViec(tk2.id) && !timViec(tk3.id),
+        gop3.priority,
+        gop3.due,
+        gop3.dueEnd,
+        gop3.source?.mergedFrom?.length,
+        ['AI tổng hợp đủ 3 khâu chuẩn bị tổng kết.', 'Chi tiết cũ 1: chuẩn bị biên bản', 'Chi tiết cũ 2: chốt danh sách', 'Chi tiết cũ 3: in 30 bộ'].every(s => gop3.note.includes(s))
+    ],
+    ['Tổng kết cuối năm (3 ngày)', true, 'high', sau(2), sau(4), 3, true]);
+test('gộp: vẫn chặn tạo trùng bằng dedupeKey của việc cũ đã bị xoá',
+    createTask({ title: 'Nhắc lại tổng kết' }, { type: 'zalo', dedupeKey: 'dk-tk-1' }),
+    null);
+
+// i) Chủ nhân chọn nhiều việc để AI gộp (POST /api/tasks/merge + gopCongViecBangAI + /api/sources/V:<oldMa>)
+const tayA = createTask({ title: 'Nộp tiền quỹ lớp 200k', note: 'Thu cho bạn Lan' }, { type: 'manual' });
+const linkTayA = createTask({ title: 'Lấy biên lai quỹ lớp' }, { type: 'manual' });
+noiLienQuan(linkTayA.id, tayA.id);
+await sleep(5);
+const zaloB = createTask({ title: 'Đóng quỹ kỳ 1', due: sau(5) }, { type: 'zalo', sender: 'Thủ quỹ Lan', chat: 'Lớp 12A', nguoiGui: 'Lan', content: 'Thứ 6 nộp quỹ 200k tại phòng 204' });
+const kqMergeApi = await goiApi('POST', '/api/tasks/merge', { ids: [tayA.id, zaloB.id] });
+const mergedTask = kqMergeApi.data.task;
+const mergePromptUser = ganNhat('gop_cong_viec')?.messages?.[1]?.content || '';
+const srcOld = await goiApi('GET', `/api/sources/V:${tayA.id.slice(0, 8)}`);
+test('POST /api/tasks/merge: AI đọc đủ 2 việc cũ, xoá việc cũ và tạo 1 việc mới giữ hết nội dung cũ',
+    [
+        kqMergeApi.status,
+        mergePromptUser.includes('Thu cho bạn Lan') && mergePromptUser.includes('Thứ 6 nộp quỹ 200k tại phòng 204'),
+        kqMergeApi.data.deletedIds?.length,
+        !timViec(tayA.id) && !timViec(zaloB.id) && !!timViec(mergedTask?.id),
+        mergedTask?.title,
+        mergedTask?.due,
+        mergedTask?.note?.includes('AI tổng hợp: Đóng quỹ lớp 200k') && mergedTask?.note?.includes('Thu cho bạn Lan') && mergedTask?.note?.includes('Thứ 6 nộp quỹ 200k tại phòng 204'),
+        mergedTask?.source?.mergedBy,
+        timViec(linkTayA.id)?.lienQuan
+    ],
+    [200, true, 2, true, 'Đóng quỹ lớp HK1 (gộp)', sau(5), true, 'ai-tay', [mergedTask.id]]);
+test('nguồn V:<mã việc cũ> tự tìm ra việc mới sau khi đã gộp', [srcOld.status, srcOld.data.task?.id], [200, mergedTask.id]);
+test('POST /api/tasks/merge: chọn < 2 việc → 400; mã không tồn tại → 404',
+    [(await goiApi('POST', '/api/tasks/merge', { ids: [mergedTask.id] })).status,
+    (await goiApi('POST', '/api/tasks/merge', { ids: [mergedTask.id, '00000000-0000-0000-0000-000000000000'] })).status],
+    [400, 404]);
+const dDirect1 = createTask({ title: 'Gộp trực tiếp 1', note: 'Ghi chú A' }, { type: 'manual' });
+const dDirect2 = createTask({ title: 'Gộp trực tiếp 2', note: 'Ghi chú B' }, { type: 'manual' });
+const kqDirect = await gopCongViecBangAI([dDirect1.id, dDirect2.id]);
+test('gopCongViecBangAI hoạt động trực tiếp, xoá 2 việc cũ và tạo việc mới',
+    [kqDirect.deletedIds.length, !timViec(dDirect1.id) && !timViec(dDirect2.id), kqDirect.task.note.includes('Ghi chú A') && kqDirect.task.note.includes('Ghi chú B')],
+    [2, true, true]);
+
+// Che bí mật trước khi gửi OpenRouter ở ghinho.js + soanviec.js
+const chatBM = { sender: 'Nhóm Bảo Mật', groupName: 'Nhóm Bảo Mật', isGroup: true };
+addMessage({ ...chatBM, nguoiGui: 'Nam', content: 'Key API: sk-or-v1-ghinhosecret0123456789abcdef DB postgres://u:DbPass77@10.0.0.2/db CCCD 079099887766' });
+const truocCheGN = mockRequests.length;
+await gn.capNhatGhiNho('Nhóm Bảo Mật', { thuCong: true });
+const guiGN = JSON.stringify(mockRequests.slice(truocCheGN));
+test('ghinho.js che bí mật trước khi gửi OpenRouter',
+    [guiGN.includes('ghinhosecret0123456789'), guiGN.includes('DbPass77'), guiGN.includes('079099887766'), guiGN.includes('[đã che')],
+    [false, false, false, true]);
+const viecBM = createTask({ title: 'Kiểm tra hệ thống' }, { type: 'zalo', sender: 'Nhóm Bảo Mật', chat: 'Nhóm Bảo Mật', content: 'Key sk-or-v1-tasksecret0123456789abcdef' });
+const truocCheSV = mockRequests.length;
+await soanChiTiet(viecBM.id, { thuCong: true });
+const guiSV = JSON.stringify(mockRequests.slice(truocCheSV));
+test('soanviec.js che bí mật trong hội thoại trước khi gửi OpenRouter',
+    [guiSV.includes('tasksecret0123456789'), guiSV.includes('ghinhosecret0123456789'), guiSV.includes('[đã che')],
+    [false, false, true]);
+
+// Kết nối ho_so vào ghinho.js và soanviec.js
+const { themHoSo } = await import('../src/hoso.js');
+themHoSo({ loai: 'toi', ten: 'Học tập', noiDung: 'Học lớp 12A3 chuyên Toán' });
+themHoSo({ loai: 'nguoi', ten: 'Cô Hồng', vaiTro: 'Cô chủ nhiệm 12A3', noiDung: 'Phụ trách báo lịch thi' });
+const chatHS = { sender: 'Lớp 12A3', groupName: 'Lớp 12A3', isGroup: true };
+addMessage({ ...chatHS, nguoiGui: 'Cô Hồng', content: 'Tuần sau lớp 12A3 nộp hồ sơ thi nhé' });
+const truocHS_GN = mockRequests.length;
+await gn.capNhatGhiNho('Lớp 12A3', { thuCong: true });
+const reqHS_GN = JSON.stringify(mockRequests.slice(truocHS_GN));
+test('ghinho.js chèn hồ sơ Chủ nhân & người quen vào ngữ cảnh AI',
+    [reqHS_GN.includes('Cô chủ nhiệm 12A3'), reqHS_GN.includes('Học lớp 12A3 chuyên Toán')],
+    [true, true]);
+
+const viecHS = createTask({ title: 'Nộp hồ sơ thi 12A3' }, { type: 'zalo', sender: 'Cô Hồng', chat: 'Lớp 12A3', content: 'Tuần sau nộp hồ sơ thi nhé' });
+const truocHS_SV = mockRequests.length;
+await soanChiTiet(viecHS.id, { thuCong: true });
+const reqHS_SV = JSON.stringify(mockRequests.slice(truocHS_SV));
+test('soanviec.js chèn hồ sơ Chủ nhân & người quen vào ngữ cảnh soạn việc',
+    [reqHS_SV.includes('Cô chủ nhiệm 12A3'), reqHS_SV.includes('Học lớp 12A3 chuyên Toán')],
+    [true, true]);
 
 server.close();
 mock.close();

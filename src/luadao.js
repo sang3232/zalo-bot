@@ -63,10 +63,14 @@ export function xetLuaDao(noiDung, { tuHuy = false, laNhom = false } = {}) {
     }
     const links = (goc.match(new RegExp(LINK.source, 'gi')) || []).map(s => s.toLowerCase());
     const linkLa = links.filter(l => !LINK_QUEN.test(l));
-    const vayMuon = VAY_MUON.test(t) || VAY_MUON_CO_DAU.test(goc) || VAY_SO.test(t);
-    const coTien = DOI_TIEN.test(t) || vayMuon;
+    // Khử ký tự phân cách ngụy trang giữa các chữ cái đơn ("s.t.k", "V.C.B", "O.T.P", "r.u.t", "o t p")
+    const tLien = t
+        .replace(/(?<![a-z0-9/])([a-z](?:\s*[._-]\s*[a-z]){1,6})(?=$|\s|[,;:!?()])/g, s => s.replace(/[\s._-]+/g, ''))
+        .replace(/(?<![a-z0-9/])([a-z](?: [a-z]){2,5})(?=$|\s|[,;:!?()])/g, s => s.replace(/ /g, ''));
+    const vayMuon = VAY_MUON.test(t) || VAY_MUON.test(tLien) || VAY_MUON_CO_DAU.test(goc) || VAY_SO.test(t);
+    const coTien = DOI_TIEN.test(t) || DOI_TIEN.test(tLien) || vayMuon;
     const coSoTien = SO_TIEN.test(t);
-    const coStk = NGAN_HANG.test(t) && DAY_SO.test(t.replace(/(\d)[ .-](?=\d)/g, '$1'));
+    const coStk = (NGAN_HANG.test(t) || NGAN_HANG.test(tLien)) && DAY_SO.test(t.replace(/(\d)[ .-](?=\d)/g, '$1'));
     const xacMinh = 'Gọi điện (hoặc gặp trực tiếp) xác minh đúng người thật trước khi chuyển — tài khoản Zalo của người quen có thể đã bị chiếm.';
 
     if (tuHuy && (linkLa.length || coStk || coTien)) {
@@ -76,7 +80,7 @@ export function xetLuaDao(noiDung, { tuHuy = false, laNhom = false } = {}) {
             loiKhuyen: 'Bot đã lưu chữ của tin làm bằng chứng (xem ở Tra cứu tin). Chụp màn hình nếu còn kịp; đừng bấm link, đừng chuyển tiền.'
         };
     }
-    if (OTP.test(t)) {
+    if (OTP.test(t) || OTP.test(tLien)) {
         return { loai: 'otp', muc: 'cao', lyDo: 'Đòi mã OTP / mã xác nhận', loiKhuyen: 'Không bao giờ đưa mã OTP / mã xác nhận cho ai, kể cả người quen hay "nhân viên".' };
     }
     if (coStk && (coTien || coSoTien)) {
@@ -89,7 +93,7 @@ export function xetLuaDao(noiDung, { tuHuy = false, laNhom = false } = {}) {
         return { loai: 'chuyen_tien', muc: 'vua', lyDo: 'Hỏi mượn / giục chuyển tiền', loiKhuyen: xacMinh };
     }
     const rutGon = links.some(l => RUT_GON.test(l)) || RUT_GON.test(t);
-    if (linkLa.length && (MOI_CHAO.test(t) || coTien || coStk)) {
+    if (linkLa.length && (MOI_CHAO.test(t) || MOI_CHAO.test(tLien) || coTien || coStk)) {
         return { loai: 'link', muc: 'cao', lyDo: 'Link lạ kèm lời mời nhận quà / đăng nhập / xác minh / tiền', loiKhuyen: 'Đừng bấm link, đừng đăng nhập hay nhập mật khẩu / OTP vào trang lạ.' };
     }
     if (rutGon) {

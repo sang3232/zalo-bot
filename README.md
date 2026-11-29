@@ -4,13 +4,66 @@ Theo dõi tin nhắn Zalo Web 24/7 bằng **Playwright (Chromium)**. Bot phát h
 
 > Đã gỡ bỏ gọi điện (Stringee / Twilio / CallMeBot) và Telegram. Báo động giờ gồm: còi trên máy tính, âm thanh + thông báo trên giao diện, ghi log.
 
-> ⚠️ **Công cụ không chính thức.** Bot mở Zalo Web (chat.zalo.me) bằng trình duyệt tự động và chỉ **đọc** trang. Nó không gửi tin, không tự mở đoạn chat, không lấy cookie ra ngoài. Tự động hoá tài khoản cá nhân có thể không phù hợp với điều khoản của Zalo — bạn tự chịu rủi ro khi dùng.
+> ⚠️ **Công cụ không chính thức.** Bot mở Zalo Web (chat.zalo.me) bằng trình duyệt tự động và chỉ **đọc** trang. Nó không gửi tin, không lấy cookie ra ngoài. Ngoài My Documents, bot chỉ tự mở đoạn chat trong cửa sổ của nó (đọc đủ tin bị cắt, lấy ảnh / file nếu bạn bật) khi đã chặn được "Đã xem". Tự động hoá tài khoản cá nhân có thể không phù hợp với điều khoản của Zalo — bạn tự chịu rủi ro khi dùng.
+
+---
+
+## 🆕 Có gì mới (cập nhật 11/2026)
+
+**Trợ lý**
+- Trả lời hiện dần từng chữ, có nút **Dừng**.
+- **Xem ảnh**: dán / thả ảnh vào ô hỏi; trợ lý xem được ảnh trong Kho file và ảnh đi kèm tin Zalo.
+- **Hồ sơ "về bạn / ai là ai"** (thẻ Hồ sơ): trợ lý và bản tin dùng để hiểu đúng người, đúng lớp. Nút **Gợi ý từ tin nhắn** tạo thẻ Duyệt / Bỏ cho từng người. Không lưu mật khẩu, OTP, số thẻ / tài khoản, CCCD.
+- **Tìm web và đọc trang web** (`tim_web`, `doc_trang_web`):
+  - tối đa 30 lần tìm / ngày; câu tìm không được chứa tên, số điện thoại, email;
+  - trang cần JavaScript thì mở trong **sandbox** (xem mục Bảo mật).
+- **Kiểm tra link** (`kiem_tra_link`): mở thử link trong sandbox rồi kết luận 🔴 Nguy hiểm · 🟠 Đáng ngờ · 🟡 Cần lưu ý · 🟢 Chưa thấy dấu hiệu xấu.
+  - Soi tên miền giả ngân hàng / Zalo / cơ quan nhà nước, ô mật khẩu / OTP gửi sang tên miền khác, trang tự tải `.apk` / `.exe`, trò "nhấn Win+R rồi dán lệnh" (ClickFix), cảnh báo virus giả, mã đào tiền ảo, câu ẩn "ra lệnh cho AI".
+  - Không bao giờ nói link "an toàn tuyệt đối". Nguồn bị chấm nguy hiểm hiện thành chip đỏ, không bấm được.
+- Tin **trả lời (reply)** được nối với tin gốc; trợ lý xem được cả chuỗi trả lời.
+
+**Đọc Zalo**
+- **Đọc đủ tin bị cắt**: tin ở đoạn chat đang đóng chỉ có dòng xem trước bị Zalo cắt "…". Khi đã chặn được "Đã xem", bot mở chat lấy bản đủ rồi quay về chỗ cũ; tin khẩn không phải chờ.
+- Bắt **tin ghim** và **bình chọn** trong nhóm; ảnh / file trêu chọc, meme vào nhóm **Rác** ở Kho file.
+- **Giám sát giao diện Zalo**: cảnh báo sớm khi Zalo đổi giao diện làm bot không đọc được (gợi ý chạy `npm run soi-zalo`).
+
+**Lịch và công việc**
+- **Manh mối 2 pha**: lịch còn mơ hồ được giữ làm manh mối, đủ nguồn xác nhận hoặc bạn bấm xác nhận mới thành công việc.
+- **Câu hỏi nhanh** (bấm 1 chạm, quét trên máy, không tốn AI): lớp, tổ, nhóm / CLB, trường / khối / hệ, môn học / không học, có tham gia sự kiện không.
+  - Lời nhắc tạo từ câu trả lời **có hạn dùng** và **sửa được**: thông tin bản thân dùng hết năm học (31/08) rồi hỏi lại, sự kiện hết ngày hôm sau.
+  - Tên trường viết tắt (nếu có) đặt trong `config/config.json` → `vietTatTruong`, ví dụ `{ "abc": "THPT Chuyên ABC" }`.
+- Nhận ra tin **đùa / mỉa mai / giả định** (không tốn AI) mà vẫn giữ lịch thật chen trong câu đùa.
+- **Ngày lễ và Âm lịch** Việt Nam tự thêm vào lịch; sự kiện đã kết thúc được tự dọn.
+- Việc con (chia khâu), gộp việc trùng bằng AI, tự đóng việc khi tin nhắn báo đã xong.
+- Tìm theo nghĩa tiếng Việt, không cần mạng ("đóng phí lớp" ↔ "nộp quỹ lớp").
+
+**Góc ôn thi** (trang Ôn thi): bài thi sắp tới lấy từ công việc.
+- Tự gắn đề cương cùng nhóm, đổi được.
+- Lịch ôn mỗi tối; AI soạn câu hỏi ôn trắc nghiệm, bạn sửa / thêm / xoá được.
+- Nhắc ôn tối hôm trước; mọi thứ hết hạn sau ngày thi.
+
+**AI và chi phí**
+- **AI cục bộ** (tuỳ chọn, mặc định tắt): chạy Ternary Bonsai 2.5 27B bằng `llama-server` trên GPU của máy.
+  - Tự tắt khi thiếu VRAM, khi app khác cần GPU, hoặc khi nhàn rỗi.
+  - Lúc AI cục bộ dừng: tin khẩn chuyển sang OpenRouter, tin thường xếp hàng rồi chạy bù.
+- **Chi phí AI**: thống kê token / $ / độ trễ từng lượt; giới hạn ngân sách ngày / tháng (mặc định $0,5 / $5).
+
+**Tài nguyên máy**
+- **OCR cục bộ** bằng Python (RapidOCR + AsterNet tiếng Việt), không gửi ảnh ra ngoài. Đọc thêm file `.xls`.
+- **Đồng hồ dữ liệu mạng** của bot theo loại (ảnh, video, tin nhắn, tải file…). Có giới hạn kích thước file tải về, video lớn thì bỏ qua.
+- Tự tải lại Zalo Web khi trang chạy lâu làm bộ nhớ phình, chỉ vào giờ vắng.
+
+**Giao diện**
+- Làm lại toàn bộ: màu sáng / tối, biểu tượng SVG, thẻ "Sắp tới", ô số liệu bấm được, mục lục trang Cài đặt.
+- Cài đặt → **Sao lưu & xuất dữ liệu**: tệp JSON, không chứa API key hay token phiên.
+
+Kiểm thử: `npm test` · `npm run test:eval:all` (bài chẩn đoán lịch / sự kiện phức tạp, chạy trên thư mục tạm, không gọi AI thật).
 
 ---
 
 ## 📦 Cài đặt (tải từ GitHub)
 
-1. Cài **Node.js 20+** và **Python 3** (đọc file pdf/docx/xlsx: `pip install pypdf python-docx openpyxl`).
+1. Cài **Node.js 20+** và **Python 3** (`pip install -r requirements.txt` — gồm trích chữ pdf/docx/xlsx/xls/pptx và OCR cục bộ ONNX + AsterNet).
 2. `npm install`
 3. Chép `.env.example` thành `.env`, điền những gì cần (xem chú thích trong file). Lần chạy đầu bot tự tạo `config/config.json` từ `config/config.example.json`.
 4. Chạy `quet-qr.bat` (hoặc `npm run dev`) để quét mã QR đăng nhập Zalo, sau đó dùng `start-zalobot.bat`.
@@ -74,12 +127,12 @@ Cách bot quyết định:
 
 ## 🗓️ Lịch tự động từ file, ảnh & tin nhắn (GLM 5.3 Flash) + nhắc qua Yuyuko
 
-1. **File gửi trong Zalo** (pdf, docx, xlsx, pptx, txt, csv, ảnh): bot chờ 90 giây để gom tin nhắn phía sau file, rồi tự bấm **"Lưu về máy"** nếu đoạn chat đang mở trong trình duyệt của bot.
-2. **Đọc file bằng code**: không mở bằng Word/Excel, không chạy macro, không giải nén. Ảnh và PDF scan đi qua máy chủ OCR Trạm 1 của Yuyuko (`OCR_SERVER_URL`).
+1. **File gửi trong Zalo** (pdf, docx, xlsx, xls, pptx, txt, csv, ảnh): bot chờ 90 giây để gom tin nhắn phía sau file, rồi tự bấm **"Lưu về máy"** nếu đoạn chat đang mở trong trình duyệt của bot.
+2. **Đọc file & OCR cục bộ bằng Python**: không mở bằng Word/Excel, không chạy macro, không giải nén. Ảnh và PDF scan đi qua dây chuyền OCR cục bộ Python (`tools/ocr_local.py`, `RapidOCR` + `AsterNet` tiếng Việt trong `data/ocr_models/`, chạy hoàn toàn trên máy, không gửi ảnh ra ngoài).
 3. **File có ngày rõ ràng** (dd/mm/yyyy, "15 tháng 10", "hạn nộp", "lịch thi"...) → GLM đọc cả file.
    **Không có** → GLM xem tên file + người gửi + nhóm + tin nhắn trước/sau rồi tự quyết có đáng đọc file không.
-4. **Ảnh trong đoạn chat đang mở**: OCR. Có ngày giờ thì xử lý như file, không có thì bỏ qua (không tốn lượt GLM).
-   **Máy chủ OCR tắt** → gửi ảnh thẳng cho GLM 5.3 Flash (model đọc được ảnh). File ảnh (tải về / thả tay) luôn được gửi. Ảnh trong khung chat chỉ được gửi khi tin nhắn quanh ảnh (30 phút) có dấu hiệu lịch, để không đẩy mọi ảnh trong nhóm lên mạng. Tắt bằng `autoSchedule.visionFallback: false`.
+4. **Ảnh trong đoạn chat đang mở**: OCR cục bộ. Có ngày giờ thì xử lý như file, không có thì bỏ qua (không tốn lượt GLM).
+   **Khi tắt OCR (`OCR_ENGINE=off`) hoặc OCR không chạy được** → gửi ảnh thẳng cho GLM 5.3 Flash (model đọc được ảnh). File ảnh (tải về / thả tay) luôn được gửi. Ảnh trong khung chat chỉ được gửi khi tin nhắn quanh ảnh (30 phút) có dấu hiệu lịch, để không đẩy mọi ảnh trong nhóm lên mạng. Tắt bằng `autoSchedule.visionFallback: false`.
 5. **Tin nhắn: ghép theo cả đoạn hội thoại.** Đoạn chat có manh mối (ngày / giờ / hạn, hoặc "ok, chốt" ngay sau manh mối) → bot chờ hội thoại ngớt 60 giây → gửi GLM các tin trong 3 giờ gần nhất (kèm giờ gửi thật, người gửi). GLM ghép manh mối rải rác thành **một** việc, chỉ lấy hẹn **đã chốt**, đổi giờ thì lấy phương án sau cùng, bị huỷ thì bỏ.
    VD: "Thứ 7 rảnh không?" → "Rảnh" → "Highlands 9h nhé" → "Ok" ⇒ *09:00 thứ Bảy — Đi cà phê với Hùng (Highlands)*.
    "Mai", "tối nay"... tính theo **ngày gửi** của tin (tin từ hôm trước được ghi chú sẵn ngày cụ thể).
@@ -88,15 +141,15 @@ Cách bot quyết định:
 6. Việc tìm được thành **công việc** (nhãn 📎 / 🖼️) trên Lịch, và thêm vào lịch của Yuyuko. Việc đã có (cùng tên bỏ dấu + cùng hạn) thì không tạo lại.
 7. **Nhắc giờ** cho mọi việc chưa xong có hạn: trước 1 ngày, trước 1 tiếng, đúng giờ. Việc cả ngày được nhắc 20:00 hôm trước và 07:00 sáng hôm đó. Nhắc trên giao diện (thông báo + chuông) và Yuyuko (bong bóng + tiếng kêu).
 
-Bot không tự tải được file (chat đang đóng: bot chỉ thấy dòng xem trước, và không tự mở chat để khỏi báo "đã xem")? Thì:
+Bot không tự tải được file (chat đang đóng nên bot chỉ thấy dòng xem trước, mà chưa chặn được "Đã xem" hoặc chưa bật tự mở chat có ảnh / file)? Thì:
 - bấm tải file trong trình duyệt của bot, hoặc
 - lưu file (giữ nguyên tên) vào `data/hop_file/`. Bot tự đọc và ghép với tin nhắn đi kèm.
 
 Cấu hình:
-- `.env`: `YUYUKO_DIR` = thư mục chứa `shimeji.exe` (hộp thư `yuyuko_hop_thu.jsonl`), `OCR_SERVER_URL`.
+- `.env`: `YUYUKO_DIR` = thư mục chứa `shimeji.exe` (hộp thư `yuyuko_hop_thu.jsonl`), `OCR_ENGINE` (`local` mặc định | `off` | `http`).
 - `config/config.json` → `autoSchedule` (model, giờ chờ gom tin, độ chắc tối thiểu, giới hạn lượt/giờ, `provider` để chọn/loại nhà cung cấp trên OpenRouter, VD `{"ignore": ["OpenInference"]}`...) và `reminders` (mốc nhắc, giờ nhắc việc cả ngày, bật/tắt Yuyuko).
 - Key OpenRouter: dùng chung key ở **Cài đặt**. Chưa có thì dùng `openrouter_key` trong `config.json` của Yuyuko.
-- Đọc pdf/docx/xlsx cần Python có `pypdf`, `python-docx`, `openpyxl`.
+- Đọc tài liệu & OCR cục bộ: `pip install -r requirements.txt` (`pypdf`, `python-docx`, `openpyxl`, `xlrd`, `rapidocr`, `onnxruntime`). Model AsterNet tiếng Việt đặt tại `data/ocr_models/` (`asternet.onnx`, `vocab.json`).
 
 ```bash
 npm run thu-lich -- "duong/dan/file.pdf" --nguoi "Cô Lan" --nhom "Lớp 10A1" --truoc "Cô gửi lịch thi"
@@ -153,6 +206,13 @@ Zalo đổi giao diện làm bot không bắt được tin nữa? Tắt bot rồ
 - API key lưu trong `data/secrets.json` (đã nằm trong `.gitignore`), giao diện chỉ thấy bản che.
 - Nội dung tin nhắn luôn được hiển thị dạng chữ thuần, không thể chèn mã vào giao diện.
 - Trợ lý chỉ đọc; mọi thay đổi qua thẻ Duyệt. Đoạn chat cấm đọc bị lọc ở mọi nơi (kho, trợ lý, kho file, bản tin, giao diện).
+- **Đọc web an toàn** (`src/troly/web.js`, `websandbox.js`, `linkdoc.js`):
+  - Lớp 1 tải thẳng trang: chặn địa chỉ nội bộ, kiểm IP ngay lúc nối (chống DNS rebinding), giới hạn tổng thời gian và dung lượng (tính cả sau giải nén, chống bom gzip).
+  - Lớp 2 là sandbox Edge không đầu, cho trang cần JavaScript. Trình duyệt sandbox không tự ra mạng được: mọi request đi qua bộ tải của Lớp 1, kết nối ngầm (WebRTC…) rơi vào "hố đen" cục bộ.
+  - Sandbox tắt JIT, chặn ảnh / font / tải file / popup, có hạn giờ và đóng hẳn trình duyệt sau mỗi lần đọc.
+- Nội dung web chỉ là **dữ liệu**: câu "ra lệnh cho AI" trong trang bị ẩn và báo lại. Trợ lý chỉ mở link đã có nguyên văn trong cuộc trò chuyện, không tự ghép link, nên trang độc không dụ được nó gửi dữ liệu của bạn ra ngoài.
+- Gặp CAPTCHA / chặn bot thì dừng và báo rõ, không vượt; gặp 429 thì nghỉ đúng thời gian trang yêu cầu (5–60 phút).
+- Thông tin riêng (tên bạn, tên trường viết tắt, nhóm cấm đọc…) chỉ nằm trong `config/config.json` và `data/` của máy, không ghi trong code.
 - Bot chỉ đóng đúng các tiến trình Edge dùng thư mục `user_data` của chính nó (khi phiên cũ bị kẹt).
 
 ---
@@ -177,18 +237,27 @@ zalobot/
 │   ├── tasks.js, history.js, store.js, config.js, bus.js
 │   ├── autoplan.js      # Lịch tự động: file / ảnh / tin → GLM → công việc
 │   ├── planner.js, llm.js  # Câu hỏi GLM + gọi OpenRouter (JSON theo khuôn)
-│   ├── docs.js, ocr.js  # Trích chữ file (tools/doc_text.py) + OCR Trạm 1
+│   ├── docs.js, ocr.js  # Trích chữ file (tools/doc_text.py) + OCR cục bộ (tools/ocr_local.py)
 │   ├── dates.js, filecard.js, lich.js  # Dò ngày giờ, đọc thẻ file, chuẩn hoá hạn chót
 │   ├── reminders.js     # Nhắc giờ mọi công việc → giao diện + Yuyuko
 │   ├── yuyuko.js        # Hộp thư sang Yuyuko (yuyuko_hop_thu.jsonl)
 │   ├── kho.js           # Kho tin nhắn SQLite (data/kho.sqlite): tìm, đếm, phiên chạy / khoảng vắng, nạp tin cũ
 │   ├── khofile.js       # Kho file: chỉ mục, trích chữ, tóm tắt, tìm, sắp xếp + hoàn tác
 │   ├── bantin.js        # Bản tin sáng / tối, tin cần phản hồi, theo dõi chủ đề
-│   ├── troly/           # vong.js (vòng hỏi đáp), congcu.js (các lệnh), hanhdong.js (đề xuất chờ duyệt)
+│   ├── docdu.js         # Đọc đủ tin bị cắt (mở chat lấy bản đủ khi đã chặn "Đã xem")
+│   ├── hoso.js          # Hồ sơ "về bạn / ai là ai" (có hạn dùng, chặn thông tin nhạy cảm)
+│   ├── tracnghiem.js    # Câu hỏi nhanh về bạn & sự kiện, lời nhắc có hạn dùng
+│   ├── onthi.js         # Góc ôn thi: tài liệu, lịch ôn, câu hỏi ôn
+│   ├── manhmoi.js, sukien.js, ngayle.js  # Manh mối lịch 2 pha, dọn sự kiện đã xong, ngày lễ / Âm lịch
+│   ├── tinhieudua.js, ngunghia.js        # Nhận tin đùa giỡn, từ đồng nghĩa tiếng Việt
+│   ├── localai.js, aiusage.js            # AI cục bộ (llama-server), thống kê & ngân sách chi phí AI
+│   ├── tietkiem.js, domwatchdog.js       # Đồng hồ dữ liệu + tải lại trang khi phình RAM, giám sát giao diện Zalo
+│   ├── troly/           # vong.js (vòng hỏi đáp), congcu.js (các lệnh), hanhdong.js (đề xuất chờ duyệt), goiyhoso.js,
+│   │                    # web.js (tìm / đọc web), websandbox.js (sandbox), linkdoc.js (chấm link độc / lừa đảo)
 │   ├── camdoc.js, xoadulieu.js  # Danh sách cấm đọc + xoá dữ liệu cũ của một đoạn chat
 │   ├── tukhoidong.js    # Tự chạy cùng Windows (lối tắt Startup)
 │   ├── bimat.js         # Che khoá / token trước khi gửi AI
 │   └── server.js        # Máy chủ giao diện (127.0.0.1)
-├── tools/               # doc_text.py, soi_zalo.mjs, tim-node.cmd, tu-khoi-dong.cmd, sao-luu-sang-may.cmd, …
-└── test/                # filter, app, dates, filecard, lich, docs, tailieu, ghinho, kho, troly, khofile, bantin, listener
+├── tools/               # doc_text.py, ocr_local.py, localai-guard.ps1, soi_zalo.mjs, tim-node.cmd, tu-khoi-dong.cmd, …
+└── test/                # *.test.js (npm test, dữ liệu giả trong thư mục tạm), *.eval.js (bài chẩn đoán)
 ```

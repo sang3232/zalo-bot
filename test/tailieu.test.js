@@ -9,7 +9,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-tailieu-'));
 process.env.ZALOBOT_DATA_DIR = path.join(tmp, 'data');
 process.env.ZALOBOT_LOG_DIR = path.join(tmp, 'logs');
 process.env.ZALOBOT_CONFIG = path.join(tmp, 'config.json');
-process.env.OCR_SERVER_URL = 'http://127.0.0.1:9/ocr';   // OCR Trạm 1 "tắt" → ảnh phải nhờ GLM chép
+process.env.OCR_ENGINE = 'off';   // Tắt OCR cục bộ trong test này → ảnh dùng fallback GLM chép chữ
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.YUYUKO_DIR;
 delete process.env.GLM_MODEL;
@@ -78,7 +78,7 @@ const tl = await import('../src/tailieu.js');
 const { addMessage, tinTrongDoanChat } = await import('../src/history.js');
 const { createTask, updateTask, listTasks } = await import('../src/tasks.js');
 const { handleMessage } = await import('../src/pipeline.js');
-const { soanChiTiet, khoiDongSoanViec, _noiBo } = await import('../src/soanviec.js');
+const { soanChiTiet, khoiDongSoanViec, viecCoTheLienQuan, _noiBo } = await import('../src/soanviec.js');
 const { startServer } = await import('../src/server.js');
 setSecret('openrouterApiKey', TEST_KEY);
 
@@ -122,6 +122,23 @@ tl.deleteDoc(txt.id);
 await sleep(100);
 test('xoá tài liệu → xoá cả file gốc', fs.existsSync(path.join(process.env.ZALOBOT_DATA_DIR, 'tai_lieu', anh.nguon.tenGoc)), false);
 
+// Chặn file cấu hình bí mật / chứa khoá bí mật + xoá sạch file tạm
+const demFileTaiLieu = () => fs.existsSync(path.join(process.env.ZALOBOT_DATA_DIR, 'tai_lieu')) ? fs.readdirSync(path.join(process.env.ZALOBOT_DATA_DIR, 'tai_lieu')).length : 0;
+const soFileTruoc = demFileTaiLieu();
+for (const tenCam of ['.env', '.env.production', 'secrets.json', 'id_rsa', 'credentials.csv', 'firebase-adminsdk.json']) {
+    const loiCam = await loiAsync(tl.taiLenTaiLieu({ tenFile: tenCam, b64: Buffer.from('SECRET=1234567890abcdef').toString('base64') }));
+    test(`tải file nhạy cảm (${tenCam}) → từ chối`, /nhạy cảm|bí mật/i.test(loiCam || ''), true);
+}
+const pemKey = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestkeydata1234567890\n-----END RSA PRIVATE KEY-----';
+const loiPem = await loiAsync(tl.taiLenTaiLieu({ tenFile: 'ghi_chu_key.txt', b64: Buffer.from(pemKey).toString('base64') }));
+test('tải file chứa PRIVATE KEY → từ chối & xoá file tạm', [/nhạy cảm|bí mật/i.test(loiPem || ''), demFileTaiLieu()], [true, soFileTruoc]);
+
+const mauEnv = await tl.taiLenTaiLieu({ tenFile: '.env.example.txt', b64: Buffer.from('OPENROUTER_API_KEY=\nPORT=3939').toString('base64') });
+test('.env.example.txt mẫu (giá trị rỗng) vẫn tải lên được', mauEnv.ten, '.env.example');
+tl.deleteDoc(mauEnv.id);
+const loiMauGia = await loiAsync(tl.taiLenTaiLieu({ tenFile: '.env.example.txt', b64: Buffer.from('OPENROUTER_API_KEY=sk-or-v1-realsecret0123456789abcd\nDB_PASS=Secret999').toString('base64') }));
+test('.env.example.txt nhưng chứa khoá thật → vẫn bị chặn theo nội dung', /nhạy cảm|bí mật/i.test(loiMauGia || ''), true);
+
 // ---------- Ngữ cảnh đoạn chat ----------
 const nhom = { sender: 'Hội chơi game', groupName: 'Hội chơi game', isGroup: true };
 const r1 = addMessage({ ...nhom, nguoiGui: 'Minh', content: 'Vào game đánh boss đi ae' });
@@ -135,7 +152,7 @@ test('ngữ cảnh: tin đầu tiên không có gì trước nó', tinTrongDoanC
 
 let truoc = mockRequests.length;
 const qd = await handleMessage({ ...nhom, nguoiGui: 'Huy', content: 'CỨU T…' });
-const goi = mockRequests.slice(truoc).find(b => !b.response_format?.json_schema);
+const goi = mockRequests.slice(truoc).find(b => b.response_format?.json_schema?.name === 'phan_tich_tin');
 const tin = JSON.parse(goi.messages[1].content).tin_nhan[0];
 test('AI nhận các tin trước đó làm ngữ cảnh', tin.ngu_canh.map(s => s.replace(/^\[\d\d:\d\d\] /, '')),
     ['Minh: Vào game đánh boss đi ae', 'Tôi: ok vào', 'Huy: boss mạnh quá']);
@@ -212,6 +229,17 @@ test('PATCH /api/docs/:id bật / tắt', (await goiApi('PATCH', `/api/docs/${ta
 const upApi = await goiApi('POST', '/api/docs/upload', { tenFile: 'ghi chu.txt', b64: Buffer.from('a'.repeat(100000)).toString('base64') });
 test('POST /api/docs/upload nhận file lớn hơn 64 KB', [upApi.status, upApi.data.doc?.noiDung.length], [201, 60000]);
 test('tải lên quá giới hạn ký tự → ghi chú đã cắt', upApi.data.doc?.nguon.cachDoc.includes('cắt còn 60000'), true);
+const soFileTruocEnv = demFileTaiLieu();
+const upEnv = await goiApi('POST', '/api/docs/upload', { tenFile: '.env', b64: Buffer.from('OPENROUTER_API_KEY=sk-or-v1-secret0123456789abcd').toString('base64') });
+test('POST /api/docs/upload file .env → 400 + không lưu file & không lộ secret', [upEnv.status, demFileTaiLieu() === soFileTruocEnv, JSON.stringify(upEnv).includes('secret0123456789')], [400, true, false]);
+
+// Tài liệu bình thường chứa chuỗi bí mật nhúng → bị che trước khi gửi OpenRouter
+const docCoKey = tl.createDoc({ ten: 'Ghi chú nối mạng', noiDung: 'API test: sk-or-v1-leakedkey0123456789abcdef', dungCho: { congViec: true, khanCap: true } });
+const truocChe = mockRequests.length;
+await handleMessage({ ...nhom, nguoiGui: 'Minh', content: 'Có lỗi kết nối sk-or-v1-msgkey0123456789abcdef' });
+const guiChe = JSON.stringify(mockRequests.slice(truocChe));
+test('ai.js che chuỗi bí mật trong tài liệu + tin nhắn trước khi gửi OpenRouter', [guiChe.includes('leakedkey0123456789'), guiChe.includes('msgkey0123456789'), guiChe.includes('[đã che khoá bí mật]')], [false, false, true]);
+tl.deleteDoc(docCoKey.id);
 test('DELETE /api/docs/:id', (await goiApi('DELETE', `/api/docs/${upApi.data.doc.id}`)).status, 200);
 test('tài liệu không có → 404', (await goiApi('GET', '/api/docs/00000000-0000-0000-0000-000000000000')).status, 404);
 const vApi = createTask({ title: 'Nộp bài' }, { type: 'zalo', sender: 'Lớp 10A1', chat: 'Lớp 10A1' });
@@ -221,6 +249,23 @@ const suaApi = await goiApi('PATCH', `/api/tasks/${vApi.id}`, { title: 'Nộp b�
 test('sửa tên trên giao diện → đánh dấu đã sửa tay', suaApi.data.task?.daSuaTay, true);
 const tickApi = await goiApi('PATCH', `/api/tasks/${thuong.id}`, { status: 'done' });
 test('chỉ bấm "xong" không tính là sửa tay', [tickApi.status, tickApi.data.task?.daSuaTay ?? false], [200, false]);
+
+// ---------- viecCoTheLienQuan chấm điểm ngữ nghĩa & vượt cửa sổ 15 việc trung gian ----------
+const oldKyYeu = createTask(
+    { title: 'Chuẩn bị chụp ảnh kỷ yếu cuối cấp', due: `${thuNamToi}T08:00` },
+    { type: 'lich', sender: 'Lan', chat: 'Hội Cựu HS', content: 'Họp bàn chụp kỷ yếu cho khối 12' }
+);
+for (let i = 1; i <= 15; i++) {
+    createTask({ title: `Nộp quỹ vệ sinh đợt ${i}` }, { type: 'lich', sender: 'Thủ quỹ', chat: 'Lớp 10A1' });
+}
+const newKyYeu = createTask(
+    { title: 'Chụp kỷ yếu và áo dài lớp 10A1', due: `${thuNamToi}T09:00` },
+    { type: 'lich', sender: 'Cô Lan', chat: 'Lớp 10A1' }
+);
+const relKyYeu = viecCoTheLienQuan(newKyYeu);
+test('viecCoTheLienQuan chấm điểm ngữ nghĩa tìm ra việc khác nhóm nằm ngoài 15 việc gần nhất',
+    relKyYeu.some(t => t.id === oldKyYeu.id),
+    true);
 
 server.close();
 mock.close();

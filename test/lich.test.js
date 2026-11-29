@@ -44,6 +44,8 @@ const mock = http.createServer(async (req, res) => {
         answer = { tom_tat: 'Thông báo học bù', su_kien: [ev({ tieu_de: 'Học bù Vật lý', ngay: dayKey(kia), gio: '14:00', dia_diem: 'P.108' })] };
     } else if (schema === 'danh_gia_file') {
         answer = { doc_file: false, co_lich_trong_tin: false, ly_do: 'Không thấy dấu hiệu lịch' };
+    } else if (user.includes('VIỆC BOT ĐÃ GHI') && user.includes('chốt xong hết')) {
+        answer = { tom_tat: 'Đã xong', su_kien: [], cap_nhat: [{ ma: 'V1', hanh_dong: 'xong', ngay: '', gio: '', gio_ket_thuc: '', dia_diem: '', ly_do: 'Đã nộp đủ', trich_dan: 'chốt xong hết', do_chac: 0.9 }] };
     } else if (user.includes('VIỆC BOT ĐÃ GHI') && user.includes('huỷ kèo')) {
         answer = { tom_tat: 'Huỷ hẹn', su_kien: [], cap_nhat: [{ ma: 'V1', hanh_dong: 'huy', ngay: '', gio: '', gio_ket_thuc: '', dia_diem: '', ly_do: 'Hùng bận đột xuất', trich_dan: 'Thôi huỷ kèo nha', do_chac: 0.9 }] };
     } else if (user.includes('VIỆC BOT ĐÃ GHI') && user.includes('dời sang 10h')) {
@@ -71,12 +73,13 @@ await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
 process.env.OPENROUTER_BASE_URL = `http://127.0.0.1:${mock.address().port}`;
 
 // Import sau khi đặt biến môi trường (module đọc biến môi trường lúc nạp)
-const { chuanHoa, moTaDue, khoaTrung, parseNgay, giongViec, bangNgay } = await import('../src/lich.js');
+const { chuanHoa, moTaDue, khoaTrung, parseNgay, giongViec, bangNgay, khoangThoiGianViec, coNhanConKhacNhau, cungHanDongTienHoacNop } = await import('../src/lich.js');
 const { tinhMocNhac, layNhacDenHan, loiNhac } = await import('../src/reminders.js');
 const { xuLyFile, ghiNhanTin, cauHinhLich, _noiBo } = await import('../src/autoplan.js');
 const { createTask, listTasks, updateTask } = await import('../src/tasks.js');
 const { setSecret } = await import('../src/store.js');
 const { bus } = await import('../src/bus.js');
+const { thuDongViecHoanThanh } = await import('../src/pipeline.js');
 
 let passed = 0;
 let failed = 0;
@@ -121,6 +124,26 @@ test('trùng: cùng giờ, tên gần giống (ảnh đọc 2 lần — đo th�
 test('trùng: tên này chứa trọn tên kia', giongViec(v('Họp phụ huynh'), v('Họp phụ huynh học sinh lớp 12A')), true);
 test('không trùng: "Thi Toán" / "Thi Văn" cùng giờ', giongViec(v('Thi Toán'), v('Thi Văn')), false);
 test('không trùng: cùng tên khác giờ', giongViec(v('Họp tổ'), v('Họp tổ', '2026-10-25T14:00')), false);
+{
+    const homQuaD = new Date(Date.now() - 86400000);
+    const evDai = chuanHoa(ev({ tieu_de: 'Hội trại 3 ngày', ngay: dayKey(homQuaD), ngay_ket_thuc: dayKey(mai) }), now).ev;
+    test('chuanHoa nhiều ngày (hôm qua → ngày mai) giữ đúng due và dueEnd', [evDai?.due, evDai?.dueEnd], [dayKey(homQuaD), dayKey(mai)]);
+    test('chuanHoa ngày kết thúc trước ngày bắt đầu → báo lỗi', !!chuanHoa(ev({ tieu_de: 'Trại', ngay: dayKey(kia), ngay_ket_thuc: dayKey(mai) }), now).loi, true);
+    const evGioNguoc = chuanHoa(ev({ tieu_de: 'Họp ngắn', ngay: dayKey(mai), gio: '14:00', gio_ket_thuc: '10:00' }), now).ev;
+    test('chuanHoa cùng ngày giờ kết thúc <= giờ bắt đầu → bỏ giờ kết thúc', [evGioNguoc?.gio_ket_thuc, evGioNguoc?.dueEnd], ['', '']);
+    test('khoangThoiGianViec bỏ qua ngày trong dòng cảnh báo "⚠️ Đụng lịch"',
+        khoangThoiGianViec({ title: 'Cắm trại', due: '2026-11-14', note: '⚠️ Đụng lịch với "A" (2026-11-14 → 2026-11-18)\nTừ 2026-11-14 đến 2026-11-16' }).dueDayEnd,
+        '2026-11-16');
+    test('coNhanConKhacNhau phân biệt Tổ 1 vs Tổ 2, Tuần 1 vs Tuần 2',
+        [coNhanConKhacNhau('Trực nhật Tổ 1', 'Trực nhật Tổ 2'), coNhanConKhacNhau('Lịch trực Tuần 1', 'Lịch trực Tuần 2'), coNhanConKhacNhau('Họp phụ huynh', 'Họp lớp')],
+        [true, true, false]);
+    test('giongViec không gộp "Trực nhật Tổ 1" với "Trực nhật Tổ 2" dù cùng giờ',
+        giongViec(v('Trực nhật Tổ 1'), v('Trực nhật Tổ 2')), false);
+    test('giongViec gộp "Nộp BHYT" và "Đóng bảo hiểm y tế" cùng ngày',
+        giongViec({ title: 'Nộp BHYT lớp 12A', due: '2026-10-25' }, { title: 'Đóng bảo hiểm y tế lớp 12A', due: '2026-10-25' }), true);
+    test('cungHanDongTienHoacNop gộp lời nhắc đóng tiền / phí khác nhóm trong 2 ngày',
+        cungHanDongTienHoacNop({ title: 'Đóng tiền quỹ trại 20/11', due: '2026-11-10' }, { title: 'Hạn cuối nộp phí trại 20/11', due: '2026-11-11T17:00' }), true);
+}
 
 const { dongTin } = await import('../src/planner.js');
 const luc2210 = new Date(2026, 9, 20, 18, 10);
@@ -136,6 +159,9 @@ test('có giờ: mốc trước 1 tiếng', new Date(moc[1].luc).getHours(), 7);
 const mocCaNgay = tinhMocNhac({ id: 't2', due: '2026-10-25' }, cfgNhac);
 test('cả ngày: tối hôm trước 20:00 + sáng 07:00', mocCaNgay.map(m => `${new Date(m.luc).getDate()} ${new Date(m.luc).getHours()}h ${m.nhan}`), ['24 20h ngày mai', '25 7h hôm nay']);
 test('không có hạn → không nhắc', tinhMocNhac({ id: 't3', due: null }, cfgNhac).length, 0);
+test('nhiều ngày → thêm mốc nhắc "ngày 2", "ngày 3"',
+    tinhMocNhac({ id: 'td1', due: '2026-10-25', dueEnd: '2026-10-27' }, cfgNhac).map(m => m.nhan),
+    ['ngày mai', 'hôm nay', 'ngày 2', 'ngày 3']);
 
 const tLuc = (ms) => new Date(Date.now() + ms);
 const hanTrong30p = tLuc(30 * 60000);
@@ -186,8 +212,8 @@ test('Yuyuko: lich_moi đúng ngày giờ', [thu[1]?.ngay, thu[1]?.gio, thu[1]?.
 await xuLyFile(job(), cauHinhLich());
 test('đọc lại cùng file → không tạo trùng', listTasks().filter(t => t.source?.type === 'lich').length, 1);
 
-section('🖼️ Ảnh khi OCR Trạm 1 không chạy → GLM đọc ảnh');
-process.env.OCR_SERVER_URL = 'http://127.0.0.1:9/ocr';   // cổng không có gì → OCR lỗi ngay
+section('🖼️ Ảnh khi OCR tắt → GLM đọc ảnh');
+process.env.OCR_ENGINE = 'off';
 const pngPath = path.join(tmp, 'thong_bao_hoc_bu.png');
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 fs.writeFileSync(pngPath, Buffer.from(PNG_1PX, 'base64'));
@@ -204,6 +230,36 @@ test('ảnh trong chat, tin quanh ảnh không nhắc lịch → không gửi �
 await xuLyFile(job({ laAnh: true, duong: null, file: { ten: 'ảnh', dungLuong: '' }, anh: [{ b64: PNG_1PX, mime: 'image/png' }],
     truoc: [{ sender: 'Lớp trưởng', content: 'Lịch học bù tuần này nha', at: Date.now() }] }), cauHinhLich());
 test('ảnh trong chat + "lịch học bù" → gửi GLM; việc trùng tên gần giống không tạo lại', [mockRequests.length - truocAnhChat, listTasks().filter(t => t.title.startsWith('Học bù')).length], [1, 1]);
+delete process.env.OCR_ENGINE;
+
+section('🔒 Chặn file nhạy cảm & che bí mật trước khi gửi GLM (autoplan.js)');
+for (const tenNhayCam of ['.env', 'secrets.json', 'id_rsa', 'credentials.csv']) {
+    const pCam = path.join(tmp, tenNhayCam);
+    fs.writeFileSync(pCam, `OPENROUTER_API_KEY=sk-or-v1-leaked99999999999999\nToán ${vnDate(mai)} 07:30`);
+    const nTruoc = mockRequests.length;
+    const rCam = await xuLyFile(job({ file: { ten: tenNhayCam, dungLuong: '1 KB' }, duong: pCam }), cauHinhLich());
+    test(`autoplan bỏ qua file nhạy cảm (${tenNhayCam})`, [rCam.boQua, mockRequests.length - nTruoc, /nhạy cảm|bí mật/i.test(rCam.lyDo || '')], [true, 0, true]);
+}
+const pPem = path.join(tmp, 'hop_dong_mat.txt');
+fs.writeFileSync(pPem, `Họp ${vnDate(mai)} 08:00\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----`);
+const nPemTruoc = mockRequests.length;
+const rPem = await xuLyFile(job({ file: { ten: 'hop_dong_mat.txt', dungLuong: '1 KB' }, duong: pPem }), cauHinhLich());
+test('autoplan bỏ qua file chữ chứa PRIVATE KEY, không gọi GLM', [rPem.boQua, mockRequests.length - nPemTruoc, /nhạy cảm|bí mật/i.test(rPem.lyDo || '')], [true, 0, true]);
+
+const pDb = path.join(tmp, 'db_config.txt');
+fs.writeFileSync(pDb, `Họp ${vnDate(mai)} 08:00\npostgres://u:SecretPass99@host/db`);
+const nDbTruoc = mockRequests.length;
+const rDb = await xuLyFile(job({ file: { ten: 'db_config.txt', dungLuong: '1 KB' }, duong: pDb }), cauHinhLich());
+test('autoplan bỏ qua file chứa DB URI có mật khẩu, không gọi GLM', [rDb.boQua, mockRequests.length - nDbTruoc], [true, 0]);
+
+const pCoKey = path.join(tmp, 'lich_co_key.txt');
+fs.writeFileSync(pCoKey, `LỊCH THI\nToán ${vnDate(mai)} 07:30 P.302\nGhi chú: sk-or-v1-secretkey0123456789abcdef\nOTP: 654321\nSTK: 19035555123456`);
+const nKeyTruoc = mockRequests.length;
+await xuLyFile(job({ khoa: 'Nhóm Bảo Mật', nhom: 'Nhóm Bảo Mật', file: { ten: 'lich_co_key.txt', dungLuong: '1 KB' }, duong: pCoKey }), cauHinhLich());
+const guiKey = JSON.stringify(mockRequests.slice(nKeyTruoc));
+test('file bình thường có chuỗi nhạy cảm nhúng → vẫn đọc lịch và che trước khi gửi OpenRouter',
+    [mockRequests.length > nKeyTruoc, guiKey.includes('secretkey0123456789'), guiKey.includes('654321'), guiKey.includes('19035555123456'), guiKey.includes('[đã che')],
+    [true, false, false, false, true]);
 
 section('💬 Ghép lịch theo ĐOẠN HỘI THOẠI (ghiNhanTin)');
 const nghi = ms => new Promise(r => setTimeout(r, ms));
@@ -292,6 +348,124 @@ test('chưa gắn trang → không bấm, không lỗi', await _noiBo.taiTuDong(
 const hop = listTasks().find(t => t.source?.type === 'lich' && t.status !== 'done');
 updateTask(hop.id, { status: 'done' });
 test('việc đã xong → không có mốc nhắc đến hạn', layNhacDenHan([listTasks().find(t => t.id === hop.id)], new Map(), new Date(Date.now() + 2 * 86400000), cfgNhac).canNhac.length, 0);
+
+// Kết nối ho_so vào planner.js (dungNguCanh)
+const { themHoSo } = await import('../src/hoso.js');
+const { dungNguCanh } = await import('../src/planner.js');
+themHoSo({ loai: 'toi', ten: 'Học tập', noiDung: 'Thành viên đội tuyển Tin 12A' });
+themHoSo({ loai: 'nguoi', ten: 'Thầy Quân', vaiTro: 'Huấn luyện viên đội tuyển', noiDung: 'Hay dời lịch ôn sang tối thứ 7' });
+const nguCanhHS = dungNguCanh({ nhom: 'Đội tuyển Tin', laNhom: true, nguoiGui: 'Thầy Quân', truoc: [], sau: [] });
+test('planner.js dungNguCanh nối hồ sơ Chủ nhân & người quen',
+    [nguCanhHS.includes('HỒ SƠ CHỦ NHÂN & NGƯỜI QUEN'), nguCanhHS.includes('Thành viên đội tuyển Tin 12A'), nguCanhHS.includes('Huấn luyện viên đội tuyển')],
+    [true, true, true]);
+
+// Phát hiện đụng lịch (sự kiện nhiều ngày vs cuộc họp trùng giờ)
+{
+    const d20 = dayKey(new Date(Date.now() + 20 * 86400000));
+    const d21 = dayKey(new Date(Date.now() + 21 * 86400000));
+    const cfgTrai = cauHinhLich();
+    const nguonTrai = { nguoi_gui: 'Cô Hoa', nhom: 'Lớp 12B', doan_chat: 'Lớp 12B', file: '', loai: 'hoi_thoai' };
+    const kqTrai = _noiBo.apDungKetQua({ su_kien: [ev({ tieu_de: 'Trại kỹ năng 2 ngày', ngay: d20, ngay_ket_thuc: d21 })] }, nguonTrai, cfgTrai);
+    const kqTrung = _noiBo.apDungKetQua({ su_kien: [ev({ tieu_de: 'Họp CLB đúng ngày trại', ngay: d20, gio: '09:00', gio_ket_thuc: '11:00' })] }, nguonTrai, cfgTrai);
+    test('đụng lịch với sự kiện nhiều ngày → trả xungDot, ghi "⚠️ Đụng lịch" & phát notice conflict',
+        [
+            kqTrung.xungDot.length,
+            kqTrung.them[0]?.note?.includes('⚠️ Đụng lịch với "Trại kỹ năng 2 ngày"'),
+            notices.some(n => n.kind === 'conflict' && n.title.includes('Họp CLB đúng ngày trại'))
+        ],
+        [1, true, true]);
+    for (const t of [...kqTrai.them, ...kqTrung.them]) updateTask(t.id, { status: 'done' });
+}
+
+// Hội thoại báo "chốt xong hết" → GLM trả hanh_dong: 'xong' → đóng việc + ghi chú
+{
+    const vXong = createTask({ title: 'Nộp danh sách dự thi', due: dayKey(kia) }, { type: 'lich', chat: 'Lớp 12B', sender: 'Minh' });
+    const truocXong = mockRequests.length;
+    ghiNhanTin({ kind: 'conv', groupName: 'Lớp 12B', sender: 'Lớp 12B', nguoiGui: 'Minh', content: 'Cả lớp chú ý chốt xong hết danh sách nộp bài trước thứ 6 nha', guiLuc: phutTruoc(0) });
+    await choHoiThoai(truocXong);
+    const vSauXong = listTasks().find(t => t.id === vXong.id);
+    test('hội thoại hanh_dong "xong" → đóng việc & ghi chú Hoàn thành',
+        [vSauXong?.status, /✅ Hoàn thành lúc/.test(vSauXong?.note || '')],
+        ['done', true]);
+}
+
+// Rule offline thuDongViecHoanThanh: bỏ qua câu hỏi, đóng khi xác nhận rõ ràng
+{
+    const vOff = createTask({ title: 'Nộp danh sách trại 20/11', due: dayKey(kia) }, { type: 'lich', chat: 'Ban cán sự', sender: 'Lan' });
+    const rHoi = thuDongViecHoanThanh({ sender: 'Ban cán sự', groupName: 'Ban cán sự', isGroup: true, nguoiGui: 'Lan', content: 'Nộp danh sách trại 20/11 xong chưa?' });
+    const rChot = thuDongViecHoanThanh({ sender: 'Ban cán sự', groupName: 'Ban cán sự', isGroup: true, nguoiGui: 'Lan', content: 'Cả lớp chú ý nộp danh sách trại 20/11 đã chốt xong rồi nhé' });
+    test('thuDongViecHoanThanh bỏ qua câu hỏi, tự đóng khi xác nhận xong & phát notice task-done',
+        [
+            rHoi,
+            rChot?.status,
+            notices.some(n => n.kind === 'task-done' && n.taskId === vOff.id)
+        ],
+        [null, 'done', true]);
+}
+
+// Hệ manh mối 2 pha + tra cứu cơ cấu + chống đụng lịch giả
+section('🔎 Hệ manh mối 2 pha, hỏi xác nhận môn không học & chống đụng lịch giả');
+{
+    const { dsManhMoi } = await import('../src/manhmoi.js');
+    const tnMod = await import('../src/tracnghiem.js');
+    const cfgMM = cauHinhLich();
+    const d10 = dayKey(new Date(Date.now() + 10 * 86400000));
+    const d17 = dayKey(new Date(Date.now() + 17 * 86400000));
+    const d12 = dayKey(new Date(Date.now() + 12 * 86400000));
+
+    // 1. Manh mối yếu (0.42, không có dấu hiệu đùa) → lưu tạm 'cho_co_so', chưa tạo task;
+    //    khi nguồn thứ 2 xác nhận thêm → tự nâng cấp thành công việc ('da_tao_viec')!
+    const mm1 = _noiBo.apDungKetQua({
+        su_kien: [ev({ tieu_de: 'Ôn tập đội tuyển Tin ở thư viện', ngay: d10, gio: '15:00', do_chac: 0.42, trich_dan: 'hình như chiều mai họp đội tuyển ở thư viện' })]
+    }, { nguoi_gui: 'Minh', nhom: '10A1', doan_chat: '10A1', file: '', loai: 'hoi_thoai' }, cfgMM);
+    const saved1 = dsManhMoi({ trangThai: 'cho_co_so' }).find(m => m.tieuDe.includes('Ôn tập đội tuyển Tin'));
+    const mm2 = _noiBo.apDungKetQua({
+        su_kien: [ev({ tieu_de: 'Ôn tập đội tuyển Tin ở thư viện', ngay: d10, gio: '15:00', do_chac: 0.45, trich_dan: 'thầy nhắn chiều đó lên thư viện ôn đội tuyển' })]
+    }, { nguoi_gui: 'Quân', nhom: '10A1', doan_chat: '10A1', file: 'thong_bao_doi_tuyen.pdf', loai: 'file' }, cfgMM);
+    const saved2 = dsManhMoi({ trangThai: 'da_tao_viec' }).find(m => m.tieuDe.includes('Ôn tập đội tuyển Tin'));
+    test('Pha 1 lưu manh mối yếu → đủ 2 nguồn độc lập tự nâng cấp Pha 2 thành công việc',
+        [mm1.them.length, mm1.choCoSo?.length, !!saved1, mm2.them.length, !!saved2?.viecId],
+        [0, 1, true, 1, true]);
+
+    // 2. File nhiều khối có môn lựa chọn chưa xác nhận ("Địa lý") → giữ 'cho_xac_nhan' & hỏi 1 chạm;
+    //    bấm "khong_hoc" → cập nhật Không học: Địa lý & chặn luôn lần gặp sau!
+    const resDiaMulti = _noiBo.apDungKetQua({
+        su_kien: [ev({
+            tieu_de: 'Kiểm tra cuối kỳ Địa lý',
+            ngay: d12,
+            ghi_chu: 'Lịch kiểm tra trường chia làm 3 khối: Khối 10, Khối 11, Khối 12',
+            trich_dan: 'Địa lý khối 10, 11, 12 kiểm tra theo lịch',
+            do_chac: 0.92
+        })]
+    }, { nguoi_gui: 'Giáo vụ', nhom: '10A1', doan_chat: '10A1', file: 'LichKiemTra_Khoi10_11_12.pdf', loai: 'file' }, cfgMM);
+    const qDia = resDiaMulti.choXacNhan?.[0]?.quizId;
+    const ansNoDia = qDia ? tnMod.traLoiCauHoi(qDia, { chon: 'khong_hoc' }) : null;
+    const resDiaAfter = _noiBo.apDungKetQua({
+        su_kien: [ev({ tieu_de: 'Kiểm tra trong giờ học môn Địa lý', ngay: d10, ngay_ket_thuc: d17, do_chac: 0.95 })]
+    }, { nguoi_gui: 'Cô Hoa', nhom: '10A1', doan_chat: '10A1', file: '', loai: 'file' }, cfgMM);
+    test('Môn lựa chọn từ file nhiều khối → giữ manh mối hỏi 1 chạm; chọn "khong_hoc" → ghi hồ sơ & chặn vĩnh viễn lần sau',
+        [
+            resDiaMulti.them.length,
+            resDiaMulti.choXacNhan?.length,
+            !!qDia,
+            !ansNoDia?.daTaoViec && tnMod.thongTinBanThan().monKhongHoc.has('dia'),
+            resDiaAfter.them.length,
+            resDiaAfter.loi.some(l => /KHÔNG học/i.test(l))
+        ],
+        [0, 1, true, true, 0, true]);
+
+    // 3. Không báo "⚠️ Đụng lịch" giữa khoảng nhiều ngày linh hoạt ("trong giờ học" 7 ngày) hoặc ngày lễ không nghỉ với bài thi có giờ
+    createTask({ title: '🎄 Lễ Giáng sinh (Noel)', due: d12 }, { type: 'holiday', laNgayNghi: false });
+    const kqFlex = _noiBo.apDungKetQua({
+        su_kien: [ev({ tieu_de: 'Kiểm tra trong giờ học môn Ngữ văn', ngay: d10, ngay_ket_thuc: d17, ghi_chu: 'Trong giờ học từ ' + d10 + ' đến ' + d17 })]
+    }, { nguoi_gui: 'Cô Lan', nhom: '10A1', doan_chat: '10A1', loai: 'file' }, cfgMM);
+    const kqTimed = _noiBo.apDungKetQua({
+        su_kien: [ev({ tieu_de: 'Thi cuối kỳ Lịch sử', ngay: d12, gio: '07:30', gio_ket_thuc: '08:15' })]
+    }, { nguoi_gui: 'Cô Lan', nhom: '10A1', doan_chat: '10A1', loai: 'file' }, cfgMM);
+    test('Khoảng 7 ngày linh hoạt & ngày lễ không nghỉ (laNgayNghi=false) KHÔNG báo đụng lịch giả với bài thi có giờ',
+        [kqFlex.them.length, kqTimed.them.length, kqTimed.xungDot.length, /Đụng lịch/.test(kqTimed.them[0]?.note || '')],
+        [1, 1, 0, false]);
+}
 
 mock.close();
 console.log(`\n📊 ${passed} PASS / ${failed} FAIL`);

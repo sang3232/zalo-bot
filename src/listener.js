@@ -2,6 +2,10 @@ import crypto from 'crypto';
 import { logger } from './logger.js';
 import { readJson, debouncedWriter } from './store.js';
 import { biCamDoc, demBoQua } from './camdoc.js';
+import { laTinThuHoi } from './filter.js';
+import { chuanTraLoi } from './kho.js';
+
+export { laTinThuHoi };
 
 /**
  * Module lắng nghe tin nhắn Zalo Web và lọc bỏ tin cũ.
@@ -25,8 +29,8 @@ const READY_TIMEOUT_MS = 35000;
 // Sau khi Zalo Web tự tải lại trang: chờ một chút rồi gắn lại observer (observer tự có giai đoạn khởi động)
 const RELOAD_SETTLE_MS = 5000;
 // Chữ giao diện không phải tin nhắn
-// Chữ giao diện / thông báo hệ thống, không phải tin nhắn (log 20/10: "Tin nhắn đã được thu hồi" bị ghi như tin mới)
-const UI_NOISE = /^(?:đang soạn tin|đang nhập|is typing|typing|tin nhắn đã được thu hồi|tin nhắn đã thu hồi|đã thu hồi (?:một )?tin nhắn|bạn đã thu hồi|message (?:was |has been )?(?:recalled|unsent))/i;
+// Chữ giao diện / thông báo hệ thống, không phải tin nhắn (log 20/10: "Tin nhắn đã được thu hồi" / bản cắt "…" ở thanh bên)
+const UI_NOISE = /^(?:đang soạn tin|đang nhập|is typing|typing)$/i;
 
 // hash → thời điểm thấy lần đầu (ms)
 const seen = new Map();
@@ -133,7 +137,7 @@ export async function startMessageListener(page, onMessageCallback, { onThuHoi =
             }
             const raw = msg.content.slice(0, MAX_CONTENT_CHARS);
             const cleaned = cleanText(raw);
-            if (!cleaned || cleaned.length < 2 || UI_NOISE.test(cleaned)) return;
+            if (!cleaned || cleaned.length < 2 || UI_NOISE.test(cleaned) || laTinThuHoi(cleaned)) return;
             const msgId = typeof msg.msgId === 'string' ? msg.msgId.slice(0, 100) : '';
 
             const hash = getMessageHash(sender, cleaned, msgId);
@@ -162,9 +166,12 @@ export async function startMessageListener(page, onMessageCallback, { onThuHoi =
                 file,                                        // { ten, dungLuong } — thẻ file
                 soAnh: Number(msg.soAnh) || 0,
                 tuHuy: !!msg.tuHuy,                          // (đoán) tin tự huỷ có đồng hồ đếm ngược
+                isPinned: !!msg.isPinned,                    // Tin ghim / thông báo ghim
+                ...(msg.poll ? { poll: msg.poll } : {}),     // Thẻ bình chọn (Poll)
+                ...(chuanTraLoi(msg.traLoi) ? { traLoi: chuanTraLoi(msg.traLoi) } : {}),   // tin trả lời: { nguoi, chu, maZalo, luc } tin được trích
                 msgId,
                 guiLuc: Number(msg.guiLuc) || 0,                // lúc gửi thật (ms), 0 = không rõ
-                kind: msg.kind === 'chat' ? 'chat' : 'conv', // 'chat' = khung chat đang mở, 'conv' = thanh bên
+                kind: msg.kind || (msg.poll ? 'poll' : (msg.isPinned ? 'pin' : 'chat')), // 'chat' | 'conv' | 'pin' | 'poll'
                 timestamp: new Date().toLocaleTimeString('vi-VN')
             })).catch(err => {
                 logger.error('[Listener] Lỗi khi xử lý tin nhắn', err?.message || String(err));
@@ -233,6 +240,13 @@ function quanSatTrang() {
         dungLuong: '.file-message__content-info-size',
         anh: 'img.zimg-el',                                      // ảnh trong tin (ảnh đại diện là img.a-child)
         nguoiGuiTrongNhom: '[class*="sender-name" i]',           // (đoán) tên thành viên trên tin trong nhóm
+        thanhGhim: '.pin-bar, .pin-bar-v2, [data-id="div_PinBar"], .pin-board, .chat-pinned-message, [class*="pin-bar" i], [class*="pin-board" i]',
+        noiDungGhim: '.pin-bar-content, .pin-content, [class*="pin-content" i], [class*="pin-text" i]',
+        nguoiGhim: '.pin-bar-sender, [class*="pin-sender" i]',
+        theBinhChon: '.poll-message, [data-id*="poll" i], [class*="poll-container" i], [class*="poll-card" i], [class*="vote-msg" i]',
+        cauHoiBinhChon: '.poll-question, .poll-title, [class*="poll-title" i], [class*="question" i]',
+        luaChonBinhChon: '.poll-option, .poll-item, [class*="poll-opt" i], [class*="vote-opt" i]',
+        trangThaiBinhChon: '.poll-status, [class*="poll-status" i], [class*="poll-expire" i], [class*="poll-deadline" i], [class*="poll-closed" i]',
         hoiThoai: '.msg-item',                                   // một dòng ở thanh bên
         tenHoiThoai: '.conv-item-title__name',
         xemTruoc: '.z-conv-message__preview-message',
@@ -275,7 +289,29 @@ function quanSatTrang() {
     const nhomTheoTen = new Map();      // tên đoạn chat → là nhóm? (học từ thanh bên)
     const xemTruocCu = new Map();       // tên đoạn chat → nội dung xem trước lần quét trước
     const tinCuoi = new Map();          // tên đoạn chat → { nguoi, chu, luc } tin thật gần nhất đã báo
-    const THU_HOI = /^(?:tin nhắn đã được thu hồi|tin nhắn đã thu hồi|đã thu hồi (?:một )?tin nhắn|bạn đã thu hồi|message (?:was |has been )?(?:recalled|unsent))/i;
+    const THU_HOI_MAU = [
+        ['tin nhắn đã được thu hồi', 13],
+        ['tin nhắn đã thu hồi', 13],
+        ['đã thu hồi một tin nhắn', 10],
+        ['bạn đã thu hồi một tin nhắn', 12],
+        ['bạn đã thu hồi tin nhắn', 12],
+        ['message has been recalled', 13],
+        ['message was recalled', 13],
+        ['message has been unsent', 13],
+        ['message was unsent', 13],
+        ['you unsent a message', 10],
+        ['you recalled a message', 12]
+    ];
+    const THU_HOI_DU = /^(?:tin nhắn đã (?:được )?thu hồi|đã thu hồi (?:một )?tin(?: nhắn)?|bạn đã thu hồi(?:\s+(?:một\s+)?tin(?:\s+nhắn)?)?|message (?:was |has been )?(?:recalled|unsent)|you (?:unsent|recalled)(?:\s+(?:a\s+)?message)?)\.?$/i;
+    function laThuHoi(s) {
+        const t = String(s || '').normalize('NFC').replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!t) return false;
+        if (THU_HOI_DU.test(t)) return true;
+        const cat = t.match(/^(.*?)(?:\.\.\.|…)$/);
+        if (!cat) return false;
+        const p = cat[1].trimEnd();
+        return THU_HOI_MAU.some(([mau, minLen]) => p.length >= minLen && mau.startsWith(p));
+    }
     const chuanXT = s => String(s || '').replace(/(?:\.\.\.|…)\s*$/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
     // Zalo sửa CHỮ của dòng xem trước cho cùng một tin: hiện tên người được @nhắc chậm ("chúc Cô @..." →
@@ -306,7 +342,7 @@ function quanSatTrang() {
         const parts = [];
         (function di(n) {
             if (n.nodeType === 3) { parts.push(n.nodeValue); return; }
-            if (n.nodeType !== 1 || n === boQuaThem || n.matches(BO_QUA)) return;
+            if (n.nodeType !== 1 || n === boQuaThem || (Array.isArray(boQuaThem) && boQuaThem.includes(n)) || n.matches(BO_QUA)) return;
             if (n.tagName === 'BR') { parts.push('\n'); return; }
             const khoi = KHOI.test(n.tagName);
             if (khoi) parts.push('\n');
@@ -328,6 +364,50 @@ function quanSatTrang() {
             if (d && typeof d === 'object' && ('sendDttm' in d || 'cliMsgId' in d)) return d;
         }
         return null;
+    }
+
+    // Tin trả lời (trích dẫn tin khác): dữ liệu React có `quote` (soi My Documents 20/10: props.data.quote);
+    // khối trích dẫn trên bubble (đoán: class chứa "quote") — bỏ khỏi nội dung để AI không tưởng chữ trích là chữ tin.
+    const thuJson = (v) => { if (typeof v !== 'string' || !/^\s*[{[]/.test(v)) return v; try { return JSON.parse(v); } catch { return v; } };
+    function trichDan(khungTin, duLieu) {
+        const q = thuJson(duLieu?.quote);
+        const qd = q && typeof q === 'object' ? q : null;
+        const el = khungTin ? khungTin.querySelector('[class*="quote" i]') : null;
+        if (!qd && !el) return { traLoi: null, el: null };
+        let nguoi = '', chu = '';
+        if (qd) {
+            nguoi = String(qd.fromD || qd.dName || qd.senderName || '').trim();
+            let m = thuJson(qd.msg ?? qd.content ?? '');
+            if (m && typeof m === 'object') m = m.title || m.description || m.msg || m.content || '';
+            chu = typeof m === 'string' ? m.trim() : '';
+            if (!chu && qd.attach) {
+                const a = thuJson(qd.attach);
+                chu = (a && typeof a === 'object' && (a.title || a.name || a.fileName)) || '[Hình ảnh / tệp]';
+            }
+        }
+        if (el && (!nguoi || !chu)) {
+            const dong = layChu(el).split('\n');
+            if (!nguoi) nguoi = dong[0] || '';
+            if (!chu) chu = dong.slice(1).join(' ');
+        }
+        nguoi = String(nguoi).replace(/\s+/g, ' ').trim();
+        chu = String(chu).replace(/\s+/g, ' ').trim();
+        if (!nguoi && !chu) return { traLoi: null, el };
+        const ts = Number(qd?.ts);
+        return {
+            traLoi: { nguoi: nguoi.slice(0, 200), chu: chu.slice(0, 500), maZalo: String(qd?.cliMsgId || '').replace(/\D/g, '').slice(0, 20), luc: ts > 1e12 && ts < 1e13 ? ts : 0 },
+            el
+        };
+    }
+    // Không thấy khối trích dẫn trên bubble mà dữ liệu React có `quote` → chữ trích có thể nằm ở đầu nội dung: bỏ đi
+    function boTrichDauNoiDung(content, traLoi) {
+        const dong = String(content || '').split('\n');
+        if (dong.length < 3 || !traLoi.nguoi || dong[0].trim() !== traLoi.nguoi) return content;
+        const goc = traLoi.chu.replace(/\s+/g, ' ').trim();
+        for (let k = 2; k < Math.min(dong.length, 14); k++) {
+            if (dong.slice(1, k).join(' ').replace(/\s+/g, ' ').trim() === goc) return dong.slice(k).join('\n');
+        }
+        return content;
     }
 
     // Lúc gửi (ms). Ưu tiên giờ máy chủ; không đọc được dữ liệu React thì lấy từ id khung tin
@@ -393,13 +473,36 @@ function quanSatTrang() {
         }
         const soAnh = item.querySelectorAll(SEL.anh).length;
 
-        let content = layChu(item, the);
+        // Bắt bình chọn (Poll)
+        let poll = null;
+        const thePoll = item.querySelector(SEL.theBinhChon);
+        if (thePoll) {
+            const chEl = thePoll.querySelector(SEL.cauHoiBinhChon);
+            const cauHoi = (chEl?.textContent || '').trim();
+            const luaChon = [...thePoll.querySelectorAll(SEL.luaChonBinhChon)].map(o => o.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+            const ttEl = thePoll.querySelector(SEL.trangThaiBinhChon);
+            const trangThai = (ttEl?.textContent || '').trim();
+            const daChot = /đã khoá|đã chốt|kết thúc|closed|locked/i.test(trangThai) || luaChon.some(l => /đã chốt|thắng|winner/i.test(l));
+            poll = { cauHoi: cauHoi || 'Bình chọn', luaChon, trangThai, daChot };
+        }
+
+        const { traLoi, el: khoiTrich } = trichDan(khungTin, duLieu);
+        let content = layChu(item, [the, thePoll, khoiTrich].filter(Boolean));
+        if (traLoi && !khoiTrich) content = boTrichDauNoiDung(content, traLoi);
+        if (poll) {
+            const phanPoll = `[Bình chọn] ${poll.cauHoi}${poll.luaChon.length ? '\n' + poll.luaChon.map(l => `- ${l}`).join('\n') : ''}${poll.trangThai ? `\nTrạng thái: ${poll.trangThai}` : ''}`;
+            content = content ? `${content}\n${phanPoll}` : phanPoll;
+        }
         if (file) content = [content, file.ten, file.dungLuong].filter(Boolean).join('\n');
         if (!content && soAnh) content = soAnh > 1 ? `[${soAnh} hình ảnh]` : '[Hình ảnh]';
 
+        // Bắt tin ghim trong khung chat (thông báo "đã ghim" hoặc bubble có icon pin)
+        const isPinned = !!item.querySelector('[class*="pinned" i], [class*="pin-icon" i], [class*="is-pinned" i]')
+            || /đã ghim (?:một )?tin nhắn|pinned a message/i.test(content);
+
         const isGroup = !rieng && (nhomTheoTen.has(title) ? nhomTheoTen.get(title) : (!!nguoi || title.includes('Nhóm')));
         return {
-            kind: 'chat',
+            kind: poll ? 'poll' : (isPinned ? 'pin' : 'chat'),
             sender: isSelf ? `Tôi (ở ${title})` : title,
             nguoiGui: isSelf || rieng ? 'Tôi' : (nguoi || (isGroup ? '' : title)),
             content,
@@ -409,6 +512,9 @@ function quanSatTrang() {
             kenhCuaToi: rieng,                                   // chat với chính mình ("My Documents")
             file,
             soAnh,
+            isPinned,
+            ...(poll ? { poll } : {}),
+            ...(traLoi ? { traLoi } : {}),
             tuHuy: !!item.querySelector(SEL.tuHuy),
             msgId: khungTin?.id || '',
             guiLuc: thoiDiemGui(khungTin, duLieu),
@@ -477,7 +583,7 @@ function quanSatTrang() {
         if (!khung || !khung.id || !khung.id.startsWith('bb_msg_id_')) return false;
         const item = khung.closest(SEL.tinNhan);
         if (item && (item.matches('.me') || item.querySelector(SEL.laToi))) return false;
-        if (!THU_HOI.test(layChu(khung).replace(/\n/g, ' ').trim())) return false;
+        if (!laThuHoi(layChu(khung).replace(/\n/g, ' ').trim())) return false;
         const title = getChatTitle();
         if (!laChatRieng(title)) baoThuHoi({ kind: 'chat', chat: title, msgId: khung.id, live });
         return true;
@@ -487,7 +593,7 @@ function quanSatTrang() {
     window.__zaloBotDocKhungChat = () => [...document.querySelectorAll(SEL.tinNhan)]
         .map(el => {
             const info = describeChatNode(el);
-            info.thuHoi = THU_HOI.test(String(info.content || '').replace(/\n/g, ' ').trim());
+            info.thuHoi = laThuHoi(String(info.content || '').replace(/\n/g, ' ').trim());
             return info;
         })
         .filter(x => x.content && x.msgId);
@@ -507,7 +613,7 @@ function quanSatTrang() {
             if (kyHieuTruoc === kyHieu) return;
             xemTruocCu.set(h.ten, kyHieu);
             doi = true;
-            if (THU_HOI.test(h.noiDung)) {                             // thu hồi tin: không phải tin mới
+            if (laThuHoi(h.noiDung)) {                             // thu hồi tin: không phải tin mới
                 // Dòng xem trước vừa đổi từ một tin thật sang "đã thu hồi" → chính tin đó bị thu hồi. Chưa thấy dòng
                 // trước đó (dòng mới cuộn tới, mới tải trang) thì không biết tin nào → bỏ. Tin của mình thì thôi.
                 const cuoi = tinCuoi.get(h.ten);
@@ -536,9 +642,37 @@ function quanSatTrang() {
         if (doi) lastActivity = Date.now();
     }
 
+    // Quét thanh ghim đầu nhóm (Pin bar)
+    const daGhimTheoNhom = new Map();
+    function quetThanhGhim() {
+        const bar = document.querySelector(SEL.thanhGhim);
+        if (!bar) return;
+        const title = getChatTitle();
+        if (!title || laChatRieng(title)) return;
+        const ndEl = bar.querySelector(SEL.noiDungGhim);
+        const ngEl = bar.querySelector(SEL.nguoiGhim);
+        const chu = (ndEl?.textContent || bar.textContent || '').replace(/\s+/g, ' ').trim();
+        const nguoi = (ngEl?.textContent || '').trim().replace(/\s*:\s*$/, '');
+        if (!chu || chu.length < 2) return;
+        const cu = daGhimTheoNhom.get(title);
+        if (cu === chu) return;
+        daGhimTheoNhom.set(title, chu);
+        const live = isReady && Date.now() >= settleUntil;
+        dispatch({
+            kind: 'pin',
+            sender: title,
+            nguoiGui: nguoi || title,
+            content: `📌 [Tin ghim] ${chu}`,
+            isGroup: true,
+            groupName: title,
+            isPinned: true
+        }, live);
+    }
+
     // Quét toàn bộ tin cũ ban đầu để đưa vào cache
     function initialCacheScan() {
         quetThanhBen();
+        try { quetThanhGhim(); } catch (e) {}
         document.querySelectorAll(SEL.tinNhan).forEach(el => dispatch(describeChatNode(el), false));
     }
 
@@ -566,19 +700,27 @@ function quanSatTrang() {
         if (title !== lastTitle) {
             lastTitle = title;
             settleUntil = Date.now() + SETTLE_MS;
+            try { quetThanhGhim(); } catch (e) {}
         }
 
         const items = new Set();
         const khungDoi = new Set();   // khung tin có sẵn đổi chữ tại chỗ (vd thành "Tin nhắn đã được thu hồi")
+        let coDoiGhim = false;
         for (const mutation of mutations) {
             mutation.addedNodes.forEach(node => {
                 if (node.nodeType !== 1 || !node.matches) return;
                 if (node.matches(SEL.tinNhan)) items.add(node);
                 else node.querySelectorAll(SEL.tinNhan).forEach(n => items.add(n));
+                if (!coDoiGhim && (node.matches(SEL.thanhGhim) || node.querySelector?.(SEL.thanhGhim))) coDoiGhim = true;
             });
             const goc = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
             const khung = goc?.closest?.(SEL.khungTin);
             if (khung) khungDoi.add(khung);
+            if (!coDoiGhim && goc && (goc.matches?.(SEL.thanhGhim) || goc.closest?.(SEL.thanhGhim))) coDoiGhim = true;
+        }
+
+        if (coDoiGhim) {
+            try { quetThanhGhim(); } catch (e) {}
         }
 
         // 1. Tin nhắn trong khung chat (tin cũ / lịch sử vẫn được đưa vào cache)

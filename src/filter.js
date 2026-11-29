@@ -2,6 +2,32 @@ import { loadConfig } from './config.js';
 
 export { loadConfig };
 
+const THU_HOI_MAU = [
+    ['tin nhắn đã được thu hồi', 13],
+    ['tin nhắn đã thu hồi', 13],
+    ['đã thu hồi một tin nhắn', 10],
+    ['bạn đã thu hồi một tin nhắn', 12],
+    ['bạn đã thu hồi tin nhắn', 12],
+    ['message has been recalled', 13],
+    ['message was recalled', 13],
+    ['message has been unsent', 13],
+    ['message was unsent', 13],
+    ['you unsent a message', 10],
+    ['you recalled a message', 12]
+];
+const THU_HOI_DU = /^(?:tin nhắn đã (?:được )?thu hồi|đã thu hồi (?:một )?tin(?: nhắn)?|bạn đã thu hồi(?:\s+(?:một\s+)?tin(?:\s+nhắn)?)?|message (?:was |has been )?(?:recalled|unsent)|you (?:unsent|recalled)(?:\s+(?:a\s+)?message)?)\.?$/i;
+
+/** Khớp thông báo hệ thống "tin nhắn đã thu hồi" kể cả bản bị Zalo cắt "…" ở thanh bên */
+export function laTinThuHoi(text) {
+    const s = String(text || '').normalize('NFC').replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!s) return false;
+    if (THU_HOI_DU.test(s)) return true;
+    const cat = s.match(/^(.*?)(?:\.\.\.|…)$/);
+    if (!cat) return false;
+    const p = cat[1].trimEnd();
+    return THU_HOI_MAU.some(([mau, minLen]) => p.length >= minLen && mau.startsWith(p));
+}
+
 export function removeVietnameseTones(str) {
     // FIX: normalize NFC để xử lý cả tiếng Việt gõ bằng Unicode tổ hợp (NFD)
     str = String(str ?? '').normalize('NFC').toLowerCase();
@@ -17,6 +43,11 @@ export function removeVietnameseTones(str) {
 
 // Các chữ cái có dấu tiếng Việt — dùng để biết một từ có được gõ dấu hay không
 const VIETNAMESE_TONE_CHARS = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/;
+
+// Ngữ cảnh chơi game / nói đùa ("cứu t với nó gank mid sập trụ nhà chính lỗi game") — tránh báo động giả khi tắt AI
+const GAME_NOI_DUA_RE = /(?<![\p{L}\p{N}])(?:gank|mid|bot|jung(?:le)?|combat|push|farm|cày\s*rank|leo\s*rank|sập\s*trụ|phá\s*trụ|nhà\s*chính|lỗi\s*game|lag\s*game|kill|chết\s*cười|cười\s*xỉu)(?![\p{L}\p{N}])/iu;
+const KHAN_THUC_TE_RE = /(?<![\p{L}\p{N}])(?:server|máy\s*chủ|hệ\s*thống|production|cấp\s*cứu|tai\s*nạn|bất\s*tỉnh|nhập\s*viện|phòng\s*mổ|đột\s*quỵ|ngạt\s*thở|cháy\s*nhà)(?![\p{L}\p{N}])/iu;
+const Y_TE_KHAN_RE = /(?<![\p{L}\p{N}])(?:bất\s*tỉnh|bat\s*tinh|cấp\s*cứu|cap\s*cuu|phòng\s*mổ|phong\s*mo|nguy\s*kịch|nguy\s*kich|đột\s*quỵ|dot\s*quy|ngạt\s*thở|ngat\s*tho|nhập\s*viện|nhap\s*vien|ngã\s*(?:cầu\s*thang|xe|tầng)|tai\s*nạn(?:\s*giao\s*thông)?|chảy\s*máu\s*(?:nhiều|không\s*cầm)|khó\s*thở)(?![\p{L}\p{N}])/iu;
 
 function tokenize(text) {
     return String(text ?? '').normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -107,7 +138,18 @@ export function classifyMessage(message, config = loadConfig()) {
 
     // FIX: So khớp theo nguyên từ (xem containsPhrase) thay vì chuỗi con đã bỏ dấu
     const matchedVip = (config.vipSenders || []).find(vip => containsPhrase(sender, vip)) || null;
-    const matchedKeyword = (config.urgentKeywords || []).find(kw => containsPhrase(content, kw)) || null;
+    let matchedKeyword = (config.urgentKeywords || []).find(kw => containsPhrase(content, kw)) || null;
+
+    // C1: Giảm báo nhầm câu tán gẫu / chơi game ở bộ quy tắc khi không phải VIP và không có dấu hiệu khẩn thật
+    if (!matchedVip && matchedKeyword && GAME_NOI_DUA_RE.test(content) && !KHAN_THUC_TE_RE.test(content)) {
+        return normal(`Ngữ cảnh chơi game / nói đùa (bỏ qua từ khoá [${matchedKeyword}])`);
+    }
+
+    // C2: Nhận diện cấp cứu y tế / sinh mạng ngay cả khi bộ từ khóa mặc định chưa liệt kê
+    const medicalMatch = !matchedKeyword && Y_TE_KHAN_RE.test(content) && !GAME_NOI_DUA_RE.test(content)
+        ? (content.match(Y_TE_KHAN_RE) || [])[0]
+        : null;
+    if (medicalMatch) matchedKeyword = medicalMatch.trim();
 
     const timeTag = isNight ? '🌙 [BAN ĐÊM / NGOÀI GIỜ]' : '☀️ [BAN NGÀY]';
     let reason;

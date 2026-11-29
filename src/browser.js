@@ -3,6 +3,9 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import { ganAnDaXem } from './andaxem.js';
+import { loadConfig } from './config.js';
+
+const tatGpu = () => { try { return loadConfig().tietKiem?.tatGpu !== false; } catch { return true; } };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,14 +48,20 @@ export async function initBrowser(headless = false) {
         channel,
         headless: headless,
         acceptDownloads: true,   // bot tự bấm "Lưu về máy" file có lịch (src/autoplan.js)
-        viewport: { width: 1280, height: 800 },
+        // viewport: null → trang Zalo co giãn theo cửa sổ (trước đây khoá 1280×800: thanh cảnh báo + dải "Tải Zalo PC"
+        // đẩy ô nhập tin ra ngoài cửa sổ, Chủ nhân không gõ được). Phóng to / thu nhỏ cửa sổ thoải mái.
+        viewport: null,
         userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        // Bỏ --no-sandbox / --disable-setuid-sandbox: cờ của Linux, trên Windows chỉ làm hiện thanh cảnh báo
+        // "unsupported command-line flag" và tắt lớp bảo vệ sandbox của trình duyệt
+        chromiumSandbox: true,
         args: [
             '--disable-blink-features=AutomationControlled',
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
             '--disable-infobars',
-            '--window-size=1280,800'
+            '--window-size=1366,900',
+            // Tiết kiệm RAM (config.tietKiem.tatGpu, mặc định bật): Zalo Web chỉ có chữ + ảnh, vẽ bằng CPU đủ mượt —
+            // tiến trình GPU của Edge chiếm ~400 MB. Không thêm --disable-features: sẽ ghi đè danh sách Playwright đã tắt sẵn.
+            ...(tatGpu() ? ['--disable-gpu'] : [])
         ]
     });
 

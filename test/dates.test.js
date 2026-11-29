@@ -1,5 +1,15 @@
-import { taoBoTest } from './helper.js';
-import { timMocThoiGian, nenGuiGLM, trichDoan } from '../src/dates.js';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+// dates.js → tinhieudua.js mở kho SQLite: phải trỏ sang thư mục tạm TRƯỚC khi nạp module, không đụng data/ thật
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-dates-'));
+process.env.ZALOBOT_DATA_DIR = path.join(tmp, 'data');
+process.env.ZALOBOT_CONFIG = path.join(tmp, 'config.json');
+fs.copyFileSync(new URL('../config/config.example.json', import.meta.url), process.env.ZALOBOT_CONFIG);
+
+const { taoBoTest } = await import('./helper.js');
+const { timMocThoiGian, nenGuiGLM, trichDoan } = await import('../src/dates.js');
 
 const { test, ketThuc } = taoBoTest('Dò mốc ngày giờ (dates.js)');
 const tin = (s) => nenGuiGLM(timMocThoiGian(s), false);
@@ -52,5 +62,26 @@ const s = 'Mở đầu dài dòng. '.repeat(30) + 'Hạn nộp học phí: 15/10
 const doan = trichDoan(s, timMocThoiGian(s).hits, 40);
 test('Trích đoạn có chứa mốc', doan.includes('15/10/2026'), true);
 test('Trích đoạn ngắn hơn cả văn bản', doan.length < s.length / 3, true);
+
+// Dải ngày rút gọn, "mốt" / "đầu giờ chiều" & lọc câu tán gẫu
+const dDai = timMocThoiGian('Từ 14-17/11 cắm trại');
+test('Dải ngày "14-17/11" → ngayRo = true', dDai.ngayRo, true);
+test('Dải ngày "14-17/11" tách đúng "14" và "17/11" (không hiểu nhầm 14-17 là dd-mm)',
+    JSON.stringify(dDai.hits.filter(h => h.kind === 'ngay').map(h => h.text)),
+    JSON.stringify(['14', '17/11']));
+test('Dải ngày "14/11 - 17/11" giữ đủ 2 mốc ngày',
+    JSON.stringify(timMocThoiGian('14/11 - 17/11').hits.filter(h => h.kind === 'ngay').map(h => h.text)),
+    JSON.stringify(['14/11', '17/11']));
+
+const dChieu = timMocThoiGian('Mai đầu giờ chiều');
+test('"Mai đầu giờ chiều" → ngayMo + gio + nenGuiGLM', dChieu.ngayMo && dChieu.gio && nenGuiGLM(dChieu, false), true);
+const dMot = timMocThoiGian('Mốt 2h nộp bài');
+test('"Mốt 2h nộp bài" → ngayMo + gio + nenGuiGLM', dMot.ngayMo && dMot.gio && nenGuiGLM(dMot, false), true);
+
+const dTanGau = timMocThoiGian('hồi năm ngoái vui vãi tuần sau 10h');
+test('Câu tán gẫu "hồi năm ngoái vui vãi…" → tanGau = true', dTanGau.tanGau, true);
+test('Câu tán gẫu không có ngày rõ / việc → nenGuiGLM = false', nenGuiGLM(dTanGau, false), false);
+test('Tán gẫu kèm ngày rõ + từ lịch ("hồi đó vui vãi haha đi họp 15/11") → vẫn gửi',
+    tin('hồi đó vui vãi haha đi họp 15/11'), true);
 
 ketThuc();

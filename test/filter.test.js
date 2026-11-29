@@ -1,4 +1,4 @@
-import { evaluateMessage } from '../src/filter.js';
+import { evaluateMessage, classifyMessage, laTinThuHoi } from '../src/filter.js';
 
 console.log('🧪 Bắt đầu kiểm thử toàn diện bộ lọc tin nhắn...\n');
 
@@ -140,6 +140,65 @@ test('Gõ không dấu "server sap roi" vẫn GỌI', evaluateMessage({
 test('Unicode tổ hợp (NFD) "sập" vẫn GỌI', evaluateMessage({
     sender: 'Ops NFD', content: 'Server sập rồi'.normalize('NFD'), isGroup: false
 }).shouldCall, true);
+
+// ═══════════════════════════════════════════════════
+// NHÓM 9: Nhận diện tin thu hồi (đủ & bị Zalo cắt "…" ở thanh bên)
+// ═══════════════════════════════════════════════════
+console.log('\n♻️ NHÓM 9: Tin nhắn đã thu hồi (đủ & bị cắt "…")');
+
+[
+    'Tin nhắn đã được thu hồi',
+    'Tin nhắn đã thu hồi',
+    'Bạn đã thu hồi một tin nhắn',
+    'Message has been recalled',
+    'You unsent a message.',
+    'Tin nhắn đã được…',
+    'Tin nhắn đã được...',
+    'Tin nhắn đã được thu…',
+    'Tin nhắn đã thu…',
+    'Đã thu hồi…',
+    'Bạn đã thu hồi…',
+    'Message has been…',
+    'Message was unsent',
+    'Tin\u00a0nhắn\u00a0đã\u00a0được…'.normalize('NFD'),
+].forEach((s) => {
+    test(`thu hồi: ${JSON.stringify(s.normalize('NFC'))}`, laTinThuHoi(s), true);
+});
+
+[
+    'Tin nhắn đã…',                         // tiền tố quá ngắn (< 13 ký tự), chưa đủ kết luận thu hồi
+    'Tin nhắn đã được gửi lúc 9h từ sếp',
+    'Tin nhắn đã lưu trên máy',
+    'Message…',
+    'You…',
+    'Thủ tục thu hồi đất hôm nay',
+].forEach((s) => {
+    test(`KHÔNG phải thu hồi: ${JSON.stringify(s)}`, laTinThuHoi(s), false);
+});
+
+test('evaluateMessage: tin chứa "sập" vẫn GỌI dù có chữ "tin nhắn đã gửi"', evaluateMessage({
+    sender: 'Dev Ops', content: 'Tin nhắn đã được gửi báo server sập rồi', isGroup: false
+}).shouldCall, true);
+
+// ═══════════════════════════════════════════════════
+// NHÓM 10: Lọc bối cảnh chơi game & y tế khẩn cấp không cần từ khóa
+// ═══════════════════════════════════════════════════
+console.log('\n🎮 NHÓM 10: Game / đùa cợt vs Khẩn thực tế / Y tế');
+{
+    const cfgC = { urgentKeywords: ['cứu', 'sập', 'lỗi', 'gấp'], vipSenders: ['Sếp'] };
+    test('Bỏ qua tin chơi game ("gank mid sập trụ haha")',
+        classifyMessage({ sender: 'Minh', content: 'Cứu t với nó gank mid sập trụ rồi haha', isGroup: true }, cfgC).isUrgent, false);
+    test('Bỏ qua tin game lag ("lỗi game lag cười xỉu")',
+        classifyMessage({ sender: 'Huy', content: 'Lên top lỗi game lag quá cười xỉu', isGroup: true }, cfgC).isUrgent, false);
+    test('VIP vẫn báo động dù có từ game',
+        classifyMessage({ sender: 'Sếp', content: 'gank mid gấp anh xem lại', isGroup: false }, cfgC).isUrgent, true);
+    test('Khẩn thực tế ("sập production") vượt qua bộ lọc game',
+        classifyMessage({ sender: 'Dev', content: 'Server gank không nổi sập production rồi cứu', isGroup: true }, cfgC).isUrgent, true);
+    test('Y tế khẩn ("ngã bất tỉnh đi cấp cứu") luôn báo động',
+        classifyMessage({ sender: 'Mẹ', content: 'Bố bị ngã bất tỉnh đang đưa đi cấp cứu rồi con ơi', isGroup: false }, cfgC).isUrgent, true);
+    test('Y tế khẩn ("đột quỵ nhập viện") báo động ngay cả khi không cấu hình từ khóa',
+        classifyMessage({ sender: 'Bạn D', content: 'Thằng A bị đột quỵ nhập viện ở viện 108', isGroup: false }, { urgentKeywords: [], vipSenders: [] }).isUrgent, true);
+}
 
 // ═══════════════════════════════════════════════════
 // KẾT QUẢ

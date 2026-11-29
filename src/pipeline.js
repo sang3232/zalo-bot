@@ -2,14 +2,24 @@ import crypto from 'crypto';
 import { loadConfig, classifyMessage, checkCooldown, markCooldown, isWithinAlertSchedule } from './filter.js';
 import { analyzeMessage, getApiKey } from './ai.js';
 import { raiseAlert } from './alerter.js';
-import { createTask } from './tasks.js';
+import { createTask, listTasks, updateTask } from './tasks.js';
 import { addMessage, annotateMessage, khoaDoanChat, tinTrongDoanChat } from './history.js';
 import { ghiNhanTin } from './autoplan.js';
-import { luuTin, danhDauDanhGia } from './kho.js';
-import { biCamDoc, demBoQua } from './camdoc.js';
+import { luuTin, danhDauDanhGia, layTin } from './kho.js';
+import { biCamDoc, chuanTenChat, demBoQua } from './camdoc.js';
 import { logger } from './logger.js';
 import { xetTheoDoi } from './bantin.js';
 import { kiemTraLuaDao } from './luadao.js';
+import { laTinBiCat, layBanDu } from './docdu.js';
+import { tuKhoa } from './tailieu.js';
+import { chuanHoaVanBan } from './ngunghia.js';
+import { coNhanConKhacNhau } from './lich.js';
+import { phanTichTinHieuDua } from './tinhieudua.js';
+import { listHoSo } from './hoso.js';
+import { layGhiNho } from './ghinho.js';
+import { xuLyTinNhanSuKienKetThuc } from './sukien.js';
+import { bus } from './bus.js';
+import { localAiDangBat, coDauHieuKhanMoRong, quyetDinhAiChoTin, themVaoHangDoiBu, dangKyXuLyTinBu } from './localai.js';
 
 // Kho tin nhắn (src/kho.js) chỉ là phần thêm: lỗi kho không được làm hỏng luồng báo động
 function luuKho(msg, record) {
@@ -28,6 +38,11 @@ function ghiKetQua(record, maKho, decision) {
     } catch (e) {
         logger.warn(`[Kho] Không ghi được kết quả xét tin: ${e.message}`);
     }
+}
+
+function laDaThuHoi(maKho) {
+    if (!maKho) return false;
+    try { return !!layTin(maKho)?.thuHoiLuc; } catch { return false; }
 }
 
 function nowAsDue() {
@@ -77,6 +92,63 @@ function safeCreateTask(input, source) {
     }
 }
 
+const XONG_RE = /\b(?:da xong|xong roi|xong hoan toan|da hoan thanh|hoan thanh roi|hoan thanh xong|da chot xong|chot xong roi|chot xong du|da nop du|da dong du|khong nhan them)\b/;
+const CHUA_XONG_RE = /\b(?:chua xong|chua hoan thanh|chua chot|xong chua|chot chua|hoan thanh chua|du kien|sap xong|gan xong|se xong|se chot|con thieu|con sot)\b/;
+
+/**
+ * Rule offline: khi tin nhắn xác nhận rõ ràng một đầu việc / khâu đã xong ("... đã XONG hoàn toàn", "... đã CHỐT XONG")
+ * → tự đóng công việc khớp nhất (không chờ AI / khi tắt AI). Không chạm việc hỏi ("xong chưa?"), dự kiến, hay đã xong rồi.
+ */
+export function thuDongViecHoanThanh(msg) {
+    if (!msg || !msg.content || msg.isSelf || laChiTep(msg)) return null;
+    const raw = String(msg.content).trim();
+    if (!raw || /\?\s*$/.test(raw)) return null;
+    const norm = chuanHoaVanBan(raw);
+    if (!norm || CHUA_XONG_RE.test(norm) || !XONG_RE.test(norm)) return null;
+
+    const msgTk = tuKhoa(raw);
+    if (msgTk.size < 2) return null;
+    const chatKey = chuanTenChat(khoaDoanChat(msg));
+    const nguoi = String(msg.nguoiGui || msg.sender || '').trim();
+
+    const scored = listTasks()
+        .filter(t => t.status !== 'done' && !String(t.title).startsWith('❌'))
+        .map(t => {
+            const titleNorm = chuanHoaVanBan(t.title);
+            const tTk = tuKhoa(t.title);
+            if (!tTk.size) return null;
+            if (coNhanConKhacNhau(t.title, raw)) return null;
+            let hits = 0;
+            for (const w of tTk) if (msgTk.has(w)) hits++;
+            const ratio = hits / tTk.size;
+            const tChat = chuanTenChat(t.source?.chat || t.source?.group || t.source?.sender || '');
+            const sameChat = !chatKey || !tChat || tChat === chatKey;
+            if (!sameChat && (ratio < 0.75 || hits < 4)) return null;
+            if (hits < 3 || ratio < 0.55) return null;
+            const primaryBonus = /^nhac\b/.test(titleNorm) ? 0 : 1.5;
+            const score = hits * 2 + ratio * 10 + primaryBonus + (sameChat ? 1.5 : 0);
+            return { t, score, hits, ratio };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score);
+
+    const best = scored[0]?.t;
+    if (!best) return null;
+    const updated = updateTask(best.id, {
+        status: 'done',
+        note: `${best.note || ''}\n✅ Đã xong theo tin từ ${nguoi || khoaDoanChat(msg)}: “${raw.slice(0, 140)}”`.trim().slice(0, 2000)
+    });
+    bus.emit('notice', {
+        kind: 'task-done',
+        title: `✅ Tự đóng việc đã xong: ${updated.title}`,
+        body: `${nguoi || khoaDoanChat(msg)}: ${raw.slice(0, 120)}`,
+        taskId: updated.id,
+        at: Date.now()
+    });
+    logger.info(`[Công việc] ✅ Tự đóng "${updated.title}" theo tin xác nhận từ ${nguoi || khoaDoanChat(msg)}`);
+    return updated;
+}
+
 /**
  * Xử lý một tin nhắn mới: lưu lịch sử → bộ lọc từ khóa/VIP → AI (nếu bật) → tạo công việc → báo động
  * @param {{ sender: string, content: string, isGroup?: boolean, groupName?: string, isSelf?: boolean, isTest?: boolean }} msg
@@ -90,8 +162,26 @@ export async function handleMessage(msg) {
     }
     const record = addMessage(msg);
     const maKho = luuKho(msg, record);
+    if (maKho && record.traLoi) {
+        try { record.traLoi.ma = layTin(maKho)?.traLoi?.ma ?? null; } catch { /* kho lỗi: chỉ thiếu liên kết */ }
+    }
+    // Dòng xem trước bị Zalo cắt "…" → bot mở chat lấy bản đủ (src/docdu.js) rồi mới xét. Tin trùng từ khoá khẩn thì
+    // không chờ (báo ngay bằng bản bị cắt); kho vẫn được sửa khi có bản đủ.
+    let daThuHoiSom = false;
+    if (laTinBiCat(msg)) {
+        const khanSom = classifyMessage(msg, config).isUrgent;
+        const cho = layBanDu(msg, { maKho, recordId: record.id, choMs: khanSom ? 0 : undefined });
+        const du = khanSom ? null : await cho;
+        if (du) msg = { ...msg, content: du, daDocDu: true };
+        if (!khanSom && laDaThuHoi(maKho)) daThuHoiSom = true;
+    }
     const nguoi = msg.nguoiGui && msg.nguoiGui !== msg.sender ? ` (${msg.nguoiGui})` : '';
     logger.message(`${msg.isTest ? '[THỬ] ' : ''}${msg.sender}${nguoi}`, msg.content, msg.isGroup, msg.groupName);
+    if (daThuHoiSom) {
+        const decision = { urgent: false, reason: 'Tin nhắn đã bị thu hồi trước khi đọc đủ', source: 'rule', task: null, alerted: false, coolingDown: false, outsideSchedule: false, recalled: true };
+        ghiKetQua(record, maKho, decision);
+        return decision;
+    }
     try {
         xetTheoDoi(msg, maKho);   // theo dõi chủ đề (bantin.js): tin khớp → báo ngay
     } catch (e) {
@@ -129,15 +219,48 @@ export async function handleMessage(msg) {
 
     // Phạm vi AI: "all" = mọi tin mới, "keywords" = chỉ tin đã trùng từ khóa / VIP
     const vun = !rule.isUrgent && config.ai?.skipTrivial !== false && laTinVun(msg.content);
-    const wantsAi = config.ai?.enabled && getApiKey() && (config.ai.scope === 'all' || rule.isUrgent) && !vun;
+    const aiKhaDung = !!getApiKey() || localAiDangBat(config);
+    const wantsAi = config.ai?.enabled && aiKhaDung && (config.ai.scope === 'all' || rule.isUrgent) && !vun;
     // Ngữ cảnh: các tin ngay trước tin này trong cùng đoạn chat (kể cả tin của mình), để AI hiểu đùa / thật
     const soTin = config.ai?.contextMessages ?? 6;
     const nguCanh = wantsAi && soTin > 0
         ? tinTrongDoanChat(khoaDoanChat(msg), { truocId: record.id, tuLuc: Date.now() - (config.ai.contextMinutes ?? 30) * 60000, toiDa: soTin })
         : [];
-    const ai = wantsAi ? await analyzeMessage({ ...msg, nguCanh }, config) : null;
+    const isUrgentHint = rule.isUrgent || !!luaDao || coDauHieuKhanMoRong(msg.content);
+    let ai = null;
+    if (wantsAi) {
+        if (!localAiDangBat(config)) {
+            ai = await analyzeMessage({ ...msg, nguCanh }, config);
+        } else {
+            const qd = await quyetDinhAiChoTin({ isUrgentHint }, config);
+            if (qd.mode === 'queue') {
+                themVaoHangDoiBu({ msg: { ...msg, recordId: record.id, maKho }, nguCanh });
+                decision.deferredLocalAi = true;
+                decision.reason = decision.reason
+                    ? `${decision.reason} (⏳ xếp hàng chờ Bonsai: ${qd.reasons[0]?.label || 'tạm dừng'})`
+                    : `⏳ Đã xếp hàng chờ Bonsai (${qd.reasons[0]?.label || 'tạm dừng'})`;
+            } else {
+                const liveCfg = loadConfig();
+                if (liveCfg.ai?.enabled) {
+                    ai = await analyzeMessage({ ...msg, nguCanh, _aiRoute: qd.mode, _isUrgentHint: isUrgentHint }, liveCfg);
+                }
+            }
+        }
+    }
+    if (laDaThuHoi(maKho)) {
+        decision.urgent = false;
+        decision.alerted = false;
+        decision.recalled = true;
+        decision.reason = 'Tin nhắn đã bị thu hồi trong lúc đang phân tích';
+        ghiKetQua(record, maKho, decision);
+        return decision;
+    }
     // Sau AI: việc AI tạo từ tin lẻ có trước, lịch tự động (ghép cả đoạn hội thoại) bỏ việc trùng với nó
     lichTuDong(msg);
+    const daXoaSk = xuLyTinNhanSuKienKetThuc(msg);
+    if (daXoaSk) decision.deletedTask = daXoaSk.task;
+    const daDong = daXoaSk ? null : thuDongViecHoanThanh(msg);
+    if (daDong) decision.closedTask = daDong;
 
     // VIP luôn được báo động; còn lại AI quyết định (giảm báo nhầm kiểu "Alo các bạn ơi")
     if (ai && !rule.matchedVip) {
@@ -158,7 +281,31 @@ export async function handleMessage(msg) {
         isTest: !!msg.isTest
     };
 
-    if (ai?.task) decision.task = safeCreateTask(ai.task, { type: 'zalo', ...source });
+    if (ai?.task) {
+        const jokeFilter = config.autoSchedule?.jokeFilter || 'balanced';
+        let boQuaTaskDua = false;
+        if (jokeFilter !== 'off') {
+            let hoSoList = [];
+            try { hoSoList = listHoSo({ loai: 'nguoi' }); } catch { /* kho chưa mở */ }
+            const gn = layGhiNho(khoaDoanChat(msg));
+            const th = phanTichTinHieuDua(msg.content, {
+                nguoiGui: msg.nguoiGui || msg.sender,
+                doanChat: khoaDoanChat(msg),
+                luc: msg.guiLuc || record.at,
+                hoSoList,
+                ghiNhoLuuY: gn?.luuY || ''
+            });
+            if (th.coNgayVoLy || (!th.coPivotingThat && th.mucDo === 'chac_chan')) {
+                boQuaTaskDua = true;
+                logger.info(`[Công việc] Bỏ qua task từ câu đùa/vô lý (${th.tomTat}): "${ai.task.title}"`);
+            } else if (!msg.isTest && th.nenTranhTaoSom && config.autoSchedule?.enabled && config.autoSchedule?.scheduleFromText !== false) {
+                // Nhường cho autoplan (đợi hội thoại ngớt 60s) để thấy các tin phản hồi / vạch trần đùa phía sau
+                boQuaTaskDua = true;
+                logger.info(`[Công việc] Tạm nhường autoplan xét cả hội thoại (${th.tomTat}): "${ai.task.title}"`);
+            }
+        }
+        if (!boQuaTaskDua) decision.task = safeCreateTask(ai.task, { type: 'zalo', ...source });
+    }
 
     if (decision.urgent) {
         if (!isWithinAlertSchedule(config)) {
@@ -189,3 +336,84 @@ export async function handleMessage(msg) {
     ghiKetQua(record, maKho, decision);
     return decision;
 }
+
+function taoSourceTuMsg(msg) {
+    return {
+        sender: String(msg.sender ?? '').slice(0, 200),
+        chat: khoaDoanChat(msg).slice(0, 200),
+        group: msg.isGroup ? String(msg.groupName || '').slice(0, 200) : '',
+        nguoiGui: String(msg.nguoiGui || '').slice(0, 200),
+        luc: msg.guiLuc || Date.now(),
+        content: String(msg.content ?? '').slice(0, 500),
+        dedupeKey: crypto.createHash('md5').update(`${msg.sender}:::${msg.content}`).digest('hex'),
+        isTest: false
+    };
+}
+
+function nenBoQuaTaskDua(msg, taskTitle, config) {
+    const jokeFilter = config.autoSchedule?.jokeFilter || 'balanced';
+    if (jokeFilter === 'off') return false;
+    let hoSoList = [];
+    try { hoSoList = listHoSo({ loai: 'nguoi' }); } catch { /* kho chưa mở */ }
+    const gn = layGhiNho(khoaDoanChat(msg));
+    const th = phanTichTinHieuDua(msg.content, {
+        nguoiGui: msg.nguoiGui || msg.sender,
+        doanChat: khoaDoanChat(msg),
+        luc: msg.guiLuc || Date.now(),
+        hoSoList,
+        ghiNhoLuuY: gn?.luuY || ''
+    });
+    if (th.coNgayVoLy || (!th.coPivotingThat && th.mucDo === 'chac_chan')) {
+        logger.info(`[Công việc] Bỏ qua task từ câu đùa/vô lý (${th.tomTat}): "${taskTitle}"`);
+        return true;
+    }
+    return false;
+}
+
+dangKyXuLyTinBu(async (loItems) => {
+    const cfg = loadConfig();
+    if (!cfg.ai?.enabled || !localAiDangBat(cfg)) return { createdTasks: 0 };
+    const kqList = await Promise.all(loItems.map(it =>
+        analyzeMessage({ ...it.msg, nguCanh: it.nguCanh || [], _immediate: true, _aiRoute: 'local' }, cfg)
+    ));
+    let createdTasks = 0;
+    for (let i = 0; i < loItems.length; i++) {
+        const it = loItems[i];
+        const ai = kqList[i];
+        if (!ai) continue;
+        const msg = it.msg;
+        if (ai.task && !nenBoQuaTaskDua(msg, ai.task.title, cfg)) {
+            const t = safeCreateTask(ai.task, { type: 'zalo', ...taoSourceTuMsg(msg) });
+            if (t) createdTasks++;
+        }
+        if (ai.urgent) {
+            bus.emit('notice', {
+                kind: 'alert-catchup',
+                title: `⚠️ Tin đáng chú ý (đọc bù): ${msg.sender}`,
+                body: `🤖 ${ai.reason || String(msg.content || '').slice(0, 120)}`,
+                at: Date.now()
+            });
+            if (cfg.autoTaskFromAlerts && !ai.task) {
+                const t = safeCreateTask({
+                    title: `Xử lý tin quan trọng từ ${msg.sender}`.slice(0, 200),
+                    note: String(msg.content ?? '').slice(0, 2000),
+                    due: nowAsDue(),
+                    priority: 'high'
+                }, { type: 'alert', ...taoSourceTuMsg(msg) });
+                if (t) createdTasks++;
+            }
+        }
+        const dec = {
+            urgent: !!ai.urgent,
+            reason: `🤖 ${ai.reason || 'Bonsai đọc bù'}`,
+            source: 'ai-catchup',
+            task: ai.task || null,
+            alerted: false
+        };
+        if (msg.recordId) annotateMessage(msg.recordId, dec);
+        if (msg.maKho) {
+            try { danhDauDanhGia(msg.maKho, dec); } catch { /* ignore */ }
+        }
+    }
+    return { createdTasks };
+});

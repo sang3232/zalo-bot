@@ -40,6 +40,14 @@ kho.luuTin(rieng('Chị Hoa', 'Em qua lấy đồ nhé', { guiLuc: now - 20 * PH
 kho.luuTin(rieng('Chị Hoa', 'dạ chị', { isSelf: true, guiLuc: now - 19 * PHUT }));
 kho.luuTin(nhom('Hội chơi game', 'Huy', 'CỨU T…', { kind: 'conv' }));
 test('tin thử không lưu', kho.luuTin(rieng('Tin thử', 'abc', { isTest: true })), null);
+test('tin thu hồi bị cắt "…" ở thanh bên → không lưu vào kho', [
+    kho.luuTin(rieng('Mẹ', 'Tin nhắn đã được…', { kind: 'conv' })),
+    kho.luuTin(rieng('Mẹ', 'Tin nhắn đã được...', { kind: 'conv' })),
+    kho.luuTin(nhom(lop, 'An', 'Tin nhắn đã được thu hồi', { kind: 'chat' }))
+], [null, null, null]);
+test('tin thường bắt đầu giống ("Tin nhắn đã được gửi…") vẫn lưu bình thường',
+    typeof kho.luuTin(rieng('Tin gửi thật', 'Tin nhắn đã được gửi từ Sếp lúc 9h', { kind: 'conv' })) === 'number', true);
+kho.xoaTinDoanChat('Tin gửi thật');
 test('trùng mã Zalo → không lưu lần hai', kho.luuTin(nhom(lop, 'Cô Hạnh', 'Hoá đơn tháng 10 nộp trước thứ 5 nhé', { msgId: 'bb_msg_id_1' })), null);
 const t1 = kho.layTin(a);
 test('lưu giờ gửi thật làm mốc, giữ giờ nhận', [t1.luc, t1.guiLuc, t1.nhanLuc], [now - 120 * PHUT, now - 120 * PHUT, now - 119 * PHUT]);
@@ -56,7 +64,7 @@ test('đoạn chat không có → danh sách khớp rỗng', kho.timTin({ doanCh
 test('lọc theo người gửi (không dấu)', kho.timTin({ nguoiGui: 'co hanh' }).tin.map(t => t.nguoiGui), ['Cô Hạnh']);
 test('khoảng thời gian', kho.timTin({ tu: now - 60 * PHUT, den: now - 10 * PHUT }).tin.map(t => t.noiDung), ['Mai kiểm tra Lý chương 2 đó', 'Em qua lấy đồ nhé', 'dạ chị']);
 test('mới trước + giới hạn, vẫn đếm đủ tổng', (() => { const r = kho.timTin({ doanChat: lop, thuTu: 'moi_truoc', gioiHan: 1 }); return [r.tong, r.tin[0].noiDung]; })(), [3, 'Mai kiểm tra Lý chương 2 đó']);
-for (const xau of ['"abc" OR', 'NEAR(x y', '*', 'a" AND "b', ')(']) {
+for (const xau of ['"abc" OR', 'NEAR(x y', '*', 'a" AND "b', ')(', "'; DROP TABLE tin; --", '\u0000abc', '(((', 'AND OR NOT']) {
     test(`chuỗi có toán tử FTS (${xau}) không làm hỏng câu tìm`, (() => { try { kho.timTin({ tuKhoa: xau }); return true; } catch { return false; } })(), true);
 }
 test('tìm liên quan: khớp MỘT trong các từ', kho.timTinLienQuan('hoá đơn game cứu').map(t => t.doanChat).sort(), ['Hội chơi game', lop].sort());
@@ -104,7 +112,9 @@ test('nạp lại lần hai → không thêm gì', kho.napTinCu({ historyFile: p
 test('tin nạp từ lịch sử giữ kết quả báo động', kho.timTin({ tuKhoa: 'chi co trong lich su' }).tin.map(t => [t.khan, t.daBaoDong, t.nguon]), [[true, true, 'history']]);
 const truocMoc = kho.timTin({ tuKhoa: 'em oi' }).tong;
 kho.luuTin(rieng('Chị Hoa', 'tin trực tiếp mới'));
-fs.appendFileSync(path.join(tmp, 'app.log'), `\n[${new Date().toISOString().slice(0, 10)} 23:59:00] [TIN NHẮN] 💬 Chị Hoa: tin trực tiếp mới`);
+// log ghi giờ máy (không phải UTC): lấy ngày theo giờ máy, kẻo 0h–7h sáng (UTC+7) dòng log thành "hôm qua" và bị nạp trùng
+const homNayMay = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+fs.appendFileSync(path.join(tmp, 'app.log'), `\n[${homNayMay} 23:59:00] [TIN NHẮN] 💬 Chị Hoa: tin trực tiếp mới`);
 kho.napTinCu({ historyFile: path.join(tmp, 'history.json'), logFile: path.join(tmp, 'app.log') });
 test('log sau khi kho đã có tin trực tiếp → không nạp (tránh trùng)', [kho.timTin({ tuKhoa: 'tin truc tiep moi' }).tong, truocMoc], [1, 1]);
 
@@ -161,6 +171,105 @@ md = await handleMessage(myDocs({ kind: 'chat', content: 'Cứu, mai thi mà ch�
 test('My Documents: tin chữ → vẫn báo động (kênh tự báo động)', md.alerted, true);
 md = await handleMessage({ sender: 'Sếp', content: 'Hình ảnh' });
 test('ảnh từ người khác không bị đổi cách xét', md.reason.includes('không báo động'), false);
+
+// ---------- Schema v6 (ai_usage), phân trang offset, tìm kiếm đồng nghĩa & 3-gram ----------
+test('SQLite schema v6 tạo bảng ai_usage', kho.moKho().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ai_usage'").get()?.name, 'ai_usage');
+
+for (let i = 1; i <= 5; i++) {
+    kho.luuTin(nhom('Nhóm Phân Trang', 'Tú', `Tin PT số ${i}`, { guiLuc: now + i * 1000 }));
+}
+const pg1 = kho.timTin({ doanChat: 'Nhóm Phân Trang', thuTu: 'moi_truoc', gioiHan: 2, offset: 0 });
+const pg2 = kho.timTin({ doanChat: 'Nhóm Phân Trang', thuTu: 'moi_truoc', gioiHan: 2, offset: 2 });
+const pg3 = kho.timTin({ doanChat: 'Nhóm Phân Trang', thuTu: 'moi_truoc', gioiHan: 2, offset: 4 });
+test('timTin phân trang offset giữ tổng đúng và cắt đúng trang',
+    [pg1.tong, pg1.tin.map(t => t.noiDung), pg2.tin.map(t => t.noiDung), pg3.tin.map(t => t.noiDung)],
+    [5, ['Tin PT số 5', 'Tin PT số 4'], ['Tin PT số 3', 'Tin PT số 2'], ['Tin PT số 1']]);
+
+kho.luuTin(nhom('Phụ huynh 12A', 'Thủ quỹ', 'Cô thủ quỹ thông báo đóng tiền quỹ lớp tháng 11 nhé', { guiLuc: now + 10000 }));
+kho.luuTin(nhom('Ban cán sự', 'Lớp trưởng', 'Thay đổi thời khoá biểu: thứ 5 học bù môn Hoá P.301', { guiLuc: now + 11000 }));
+kho.luuTin(nhom('Chuyên Toán', 'Thầy Hùng', 'Phát đề cương ôn tập thi giữa kì vào ngày mai', { guiLuc: now + 12000 }));
+kho.luuTin(nhom('Ban liên lạc', 'Chi hội', 'Thông báo họp phụ huynh đầu năm lúc 8h Chủ nhật', { guiLuc: now + 13000 }));
+
+const kqPhi = kho.timTinLienQuan('đóng phí lớp');
+test('tìm đồng nghĩa: "đóng phí lớp" khớp "tiền quỹ lớp"', kqPhi.some(t => t.noiDung.includes('tiền quỹ lớp')), true);
+test('tìm đồng nghĩa tôn trọng boQuaChat', kho.timTinLienQuan('đóng phí lớp', { boQuaChat: ['Phụ huynh 12A'] }).some(t => t.doanChat === 'Phụ huynh 12A'), false);
+test('tìm đồng nghĩa: "tkb" khớp "thời khoá biểu" & "học bù"', kho.timTinLienQuan('tkb').some(t => t.noiDung.includes('thời khoá biểu')), true);
+test('tìm đồng nghĩa: "lịch kiểm tra" khớp "thi giữa kì"', kho.timTinLienQuan('lịch kiểm tra').some(t => t.noiDung.includes('thi giữa kì')), true);
+test('tìm đồng nghĩa: lỗi gõ dính "hopphuhuynh" vẫn khớp qua 3-gram fallback', kho.timTinLienQuan('hopphuhuynh').some(t => t.noiDung.includes('họp phụ huynh đầu năm')), true);
+
+// ---------- Tin vừa bị cắt vừa bị thu hồi ----------
+const { danhDauTinLichSu, addMessage } = await import('../src/history.js');
+const maCatDaiTen = kho.luuTin(nhom('Nhóm 12A', 'Nguyễn Văn Hùng', 'Các em chú ý ngày mai mang theo…', { kind: 'conv', guiLuc: now + 20000 }));
+kho.luuTin(nhom('Nhóm 12A', 'Anh', 'Thông báo ngắn gọn của Anh', { kind: 'conv', guiLuc: now + 21000 }));
+test('danhDauThuHoi: tên ngắn từ thanh bên ("Hùng") khớp tên đầy đủ ("Nguyễn Văn Hùng")',
+    kho.danhDauThuHoi({ doanChat: 'Nhóm 12A', nguoiGui: 'Hùng', xemTruoc: 'Các em chú ý ngày mai mang theo…', luc: now + 22000 }).map(t => t.ma),
+    [maCatDaiTen]);
+test('danhDauThuHoi: tránh khớp nhầm "An" với "Anh"',
+    kho.danhDauThuHoi({ doanChat: 'Nhóm 12A', nguoiGui: 'An', xemTruoc: 'Thông báo ngắn gọn của Anh', luc: now + 23000 }),
+    []);
+test('timTinBiCat: bỏ qua tin bị cắt đã bị thu hồi trước đó (đọc bù không ghi đè nhầm)',
+    kho.timTinBiCat({ doanChat: 'Nhóm 12A', noiDung: 'Các em chú ý ngày mai mang theo đầy đủ sách vở', luc: now + 20000 }),
+    null);
+
+const histRec = addMessage(nhom('Nhóm 12A', 'Cô Lan', 'Nhắc lịch họp phụ huynh chiều thứ…', { guiLuc: now + 30000 }));
+const markedHist = danhDauTinLichSu({
+    doanChat: 'Nhóm\u00a012A',
+    noiDung: 'Nhắc lịch họp phụ huynh chiều thứ 7 lúc 15h tại phòng 204',
+    guiLuc: now + 30000
+}, { thuHoi: now + 31000 });
+test('danhDauTinLichSu: history bị cắt "…" vẫn khớp bản đủ khi đánh dấu thu hồi (+ chịu NBSP)',
+    [markedHist?.id, !!getHistory().messages.find(m => m.id === histRec.id)?.thuHoi],
+    [histRec.id, true]);
+
+// ---------- Đính chính theo thời gian & teencode ----------
+kho.luuTin(nhom('CLB Kỹ năng', 'Thư ký', 'Dự kiến họp Ban cán sự lớp lúc 9h tại phòng 101', { guiLuc: now + 40000 }));
+kho.luuTin(nhom('CLB Kỹ năng', 'Nhóm trưởng', 'Họp Ban cán sự lớp xem chi tiết ở bảng thông báo phòng 101', { guiLuc: now + 41000 }));
+kho.luuTin(nhom('CLB Kỹ năng', 'Lớp trưởng', 'Đính chính: họp Ban cán sự lớp từ 9h phòng 101 chuyển sang phòng 305 lúc 14h', { guiLuc: now + 45000 }));
+const kqOverride = kho.timTinLienQuan('họp Ban cán sự lớp').map(t => t.noiDung);
+const idxOv = kqOverride.findIndex(s => s.includes('Đính chính: họp Ban cán sự lớp'));
+const idxDel = kqOverride.findIndex(s => s.includes('xem chi tiết'));
+const idxTent = kqOverride.findIndex(s => s.includes('Dự kiến họp'));
+test('timTinLienQuan ưu tiên tin đính chính mới hơn tin dự kiến cũ & giữ tin chuyển tiếp trên tin đã lỗi thời',
+    [idxOv >= 0 && idxTent > idxOv, idxDel >= 0 && idxTent > idxDel],
+    [true, true]);
+
+kho.luuTin(nhom('Lớp 12A', 'Lớp trưởng', 'Th4 ktra 15p môn Hóa ở p204 nha cả lớp', { guiLuc: now + 50000 }));
+test('timTinLienQuan chuẩn hoá teencode ("th4 ktra 15p p204" khớp "thứ tư kiểm tra 15 phút phòng 204")',
+    kho.timTinLienQuan('thứ tư kiểm tra 15 phút phòng 204').some(t => t.noiDung.includes('Th4 ktra 15p môn Hóa ở p204')),
+    true);
+
+// ---------- Tin trả lời (trích dẫn) ↔ tin gốc ----------
+{
+    const C = 'Nhóm Trả Lời';
+    const t0 = now + 10 * 60000;
+    const goc = kho.luuTin(nhom(C, 'Cô Lan', 'Thứ 6 thi Lịch sử tiết 2', { kind: 'chat', msgId: `bb_msg_id_${t0}`, guiLuc: t0 }));
+    const gocCat = kho.luuTin(nhom(C, 'Hùng', 'Ai có đề cương môn Sinh học kỳ 1 cho mình xin vớ…', { kind: 'conv', guiLuc: t0 + 60000 }));
+    const tl1 = kho.luuTin(nhom(C, 'Hùng', 'Mấy giờ ạ', { kind: 'chat', msgId: `bb_msg_id_${t0 + 120000}`, guiLuc: t0 + 120000,
+        traLoi: { nguoi: 'Cô Lan', chu: 'Thứ 6 thi Lịch sử tiết 2', maZalo: String(t0), luc: t0 } }));
+    test('Trả lời: nối với tin gốc theo mã cliMsgId', kho.layTin(tl1).traLoi, { nguoi: 'Cô Lan', chu: 'Thứ 6 thi Lịch sử tiết 2', maZalo: String(t0), luc: t0, ma: goc });
+    const tl2 = kho.luuTin(nhom(C, 'An', 'Mình có nè', { kind: 'chat', guiLuc: t0 + 180000,
+        traLoi: { nguoi: 'Hùng', chu: 'Ai có đề cương môn Sinh học kỳ 1 cho mình xin với ạ' } }));
+    test('Trả lời: không mã → khớp chữ + người (tin gốc bị cắt "…" vẫn khớp phần đầu)', kho.layTin(tl2).traLoi.ma, gocCat);
+    const tl3 = kho.luuTin(nhom(C, 'An', 'Ok', { kind: 'chat', guiLuc: t0 + 200000, traLoi: { nguoi: 'Người Lạ', chu: 'Thứ 6 thi Lịch sử tiết 2' } }));
+    test('Trả lời: khác người gửi → không nối nhầm', kho.layTin(tl3).traLoi.ma, null);
+    test('Trả lời: tin thường không có traLoi', 'traLoi' in kho.layTin(goc), false);
+    test('Trả lời: các tin trả lời tin gốc', kho.cacTinTraLoi(goc).map(t => t.ma), [tl1]);
+
+    // Tin trả lời được lưu trước, tin gốc tới sau (đọc bù chép lịch sử) → tự nối
+    const t1 = t0 + 3600000;
+    const tlTruoc = kho.luuTin(nhom(C, 'An', 'Đồng ý', { kind: 'chat', guiLuc: t1 + 60000, traLoi: { nguoi: 'Cô Lan', chu: 'Chiều nay họp lớp', maZalo: String(t1) } }));
+    test('Trả lời: tin gốc chưa có → chưa nối', kho.layTin(tlTruoc).traLoi.ma, null);
+    const gocSau = kho.luuTin(nhom(C, 'Cô Lan', 'Chiều nay họp lớp', { kind: 'chat', msgId: `bb_msg_id_${t1}`, guiLuc: t1 }), { nguon: 'doc_bu' });
+    test('Trả lời: tin gốc tới sau → tự nối', kho.layTin(tlTruoc).traLoi.ma, gocSau);
+
+    // Bản lưu từ thanh bên không biết là tin trả lời → khung chat (đọc bù) gắn sau
+    const xt = kho.luuTin(nhom(C, 'An', 'Em nộp rồi ạ', { kind: 'conv', guiLuc: t1 + 120000 }));
+    test('Gắn trả lời: tìm lại tin theo chữ + lúc', kho.timTinTuongTu({ doanChat: C, noiDung: 'Em nộp rồi ạ', luc: t1 + 125000 }), xt);
+    test('Gắn trả lời: ghi được', kho.ganTraLoi(xt, { nguoi: 'Cô Lan', chu: 'Chiều nay họp lớp', maZalo: String(t1) }), true);
+    test('Gắn trả lời: nối tin gốc', kho.layTin(xt).traLoi.ma, gocSau);
+    test('Gắn trả lời: đã có thì không ghi đè', kho.ganTraLoi(xt, { nguoi: 'X', chu: 'Y' }), false);
+    test('chuanTraLoi: rỗng → null, mã chỉ giữ chữ số', [kho.chuanTraLoi({}), kho.chuanTraLoi({ nguoi: ' A ', maZalo: 'x12y' })], [null, { nguoi: 'A', chu: '', maZalo: '12' }]);
+}
 
 (await import('../src/store.js')).flushPending();
 kho.dongKho();

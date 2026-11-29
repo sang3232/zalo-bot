@@ -143,6 +143,20 @@ test('chỉ mã nguồn có trong dữ liệu thành nguồn; mã bịa bị đ�
 test('báo giao diện + Yuyuko câu ngắn', [thongBao.at(-1)?.kind, thongBao.at(-1)?.body, hopThu().at(-1)?.noi_dung], ['digest', bt.cauNgan, bt.cauNgan]);
 test('một lần gọi AI', mockRequests.length - truocBT, 1);
 updateTask(viec.id, { status: 'done' });
+const padD = n => String(n).padStart(2, '0');
+const dayKeyOffset = (deltaDays) => {
+    const d = new Date(homNay.getFullYear(), homNay.getMonth(), homNay.getDate() + deltaDays);
+    return `${d.getFullYear()}-${padD(d.getMonth() + 1)}-${padD(d.getDate())}`;
+};
+const viecDai = createTask({ title: 'Hội trại 3 ngày', due: dayKeyOffset(-1), dueEnd: dayKeyOffset(1) });
+await bantin.taoBanTin({ buoi: 'sang' });
+{
+    const uDai = String(mockRequests.at(-1).messages.at(-1).content);
+    test('bản tin xếp sự kiện kéo dài nhiều ngày vào VIỆC HÔM NAY, không coi là QUÁ HẠN',
+        [uDai.includes('== VIỆC HÔM NAY'), uDai.includes(`[V:${viecDai.id.slice(0, 6)}]`), uDai.includes('== VIỆC QUÁ HẠN')],
+        [true, true, false]);
+}
+updateTask(viecDai.id, { status: 'done' });
 saveConfig({ canPhanHoi: { enabled: false } });   // tin chờ phản hồi cũ vẫn được nhắc trong mỗi bản tin — tắt để thử bản tin trống
 const truoc2 = mockRequests.length;
 const bt2 = await bantin.taoBanTin({ buoi: 'toi' });
@@ -187,6 +201,16 @@ res = await request({ path: '/api/state', headers: ck });
 test('/api/state có tin cần phản hồi', Array.isArray(res.json?.canPhanHoi), true);
 res = await request({ method: 'POST', path: '/api/digest', headers: js, body: { buoi: 'toi' } });
 test('POST bản tin ngay', [res.status, typeof res.json?.phienId, layPhien(res.json.phienId).tieuDe.startsWith('Bản tin tối')], [200, 'string', true]);
+
+// Che bí mật trước khi gửi OpenRouter ở bantin.js
+const tSauBT = Math.max(Date.now(), luc(21, 45).getTime()) + 5000;
+kho.luuTin({ sender: 'Lớp 10A1', groupName: 'Lớp 10A1', isGroup: true, nguoiGui: 'Hùng', content: 'Token ghp_BanTinLeak0123456789abcdef OTP: 482910', guiLuc: tSauBT }, { nhanLuc: tSauBT });
+const truocCheBT = mockRequests.length;
+await bantin.taoBanTin({ buoi: 'toi', now: new Date(tSauBT + 5000) });
+const guiBT = JSON.stringify(mockRequests.slice(truocCheBT));
+test('bantin.js che token và OTP trước khi gửi OpenRouter',
+    [mockRequests.length > truocCheBT, guiBT.includes('BanTinLeak0123456789'), guiBT.includes('482910'), guiBT.includes('[đã che')],
+    [true, false, false, true]);
 
 server.close();
 mock.close();

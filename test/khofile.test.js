@@ -260,6 +260,21 @@ const js = { ...ck, 'Content-Type': 'application/json' };
 let res = await request({ path: '/api/files?q=sinh', headers: ck });
 test('GET /api/files tìm + thống kê', [res.status, res.json?.file?.some(f => f.ma === maDeCuong), typeof res.json?.thongKe?.tong], [200, true, 'number']);
 test('GET /api/files không gửi chữ trích (nhẹ)', res.json?.file?.every(f => !('chu' in f)), true);
+const fp1 = khofile.timFile({ gioiHan: 2, offset: 0, boQuaChat: ['Nhóm Bí Mật'] });
+const fp2 = khofile.timFile({ gioiHan: 2, offset: 2, boQuaChat: ['Nhóm Bí Mật'] });
+const fpApi1 = await request({ path: '/api/files?limit=2&offset=0', headers: ck });
+const fpApi2 = await request({ path: '/api/files?limit=2&offset=2', headers: ck });
+test('timFile & GET /api/files phân trang offset không trùng lặp',
+    [
+        fp1.tong >= 5,
+        fp1.file.length,
+        fp2.file.length,
+        fp1.file.some(a => fp2.file.some(b => b.ma === a.ma)),
+        fpApi1.status,
+        fpApi1.json?.file?.length,
+        fpApi2.json?.file?.some(a => fpApi1.json?.file?.some(b => b.ma === a.ma))
+    ],
+    [true, 2, 2, false, 200, 2, false]);
 res = await request({ path: `/api/files?q=hoa%20don`, headers: ck });
 test('GET /api/files bỏ đoạn chat cấm đọc', res.json?.tong, 0);
 res = await request({ path: `/api/files/${maBiMat}`, headers: ck });
@@ -306,6 +321,50 @@ test('đọc xong file Chủ nhân gửi → báo giao diện (file từ ngườ
 const deXuatTkb = danhSachHanhDong({ trangThai: 'cho' }).filter(h => h.loai === 'them_tai_lieu');
 test('thời khoá biểu → một đề xuất lưu làm tài liệu AI (chờ duyệt, chưa lưu)', [deXuatTkb.length, deXuatTkb[0]?.thamSo?.ten, deXuatTkb[0]?.thamSo?.noiDung?.startsWith('THỜI KHOÁ BIỂU'), listDocs().length], [1, 'Thời khoá biểu 10A1', true, 2]);
 test('lời báo nhắc bấm Duyệt', thongBaoFile[0]?.body?.includes('bấm Duyệt'), true);
+
+// ═══════════════════════════════════════════════════
+section('Bảo mật: bỏ qua file cấu hình bí mật & che chuỗi nhạy cảm');
+viet('files/2026-11-09/1794200000000_.env', 'OPENROUTER_API_KEY=sk-or-v1-envleak0123456789abcdef\nDB_PASS=abc123456');
+viet('files/2026-11-09/1794200000001_secrets.json', '{"token":"ghp_JsonSecret0123456789abcdef"}');
+viet('files/2026-11-09/1794200000002_id_rsa', '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----');
+viet('files/2026-11-09/1794200000003_key_noi_bo.txt', 'Ghi chú nội bộ\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END PRIVATE KEY-----');
+viet('files/2026-11-09/1794200000004_thong_bao_co_token.txt', 'Đề cương Sinh học nộp thứ 6. Token test: ghp_LeakInlineToken0123456789abcdef');
+khofile.quetKhoFile();
+const reqTruocBiMat = mockRequests.length;
+await khofile.lapChiMuc();
+test('file bí mật (.env, secrets.json, id_rsa, PRIVATE KEY) → bo_qua, không giữ chữ',
+    ['.env', 'secrets.json', 'id_rsa', 'key_noi_bo.txt'].map(t => {
+        const f = theoTen(t);
+        return [f?.trangThai, f?.soKyTu, khofile.layFile(f?.ma)?.chu];
+    }),
+    [['bo_qua', 0, ''], ['bo_qua', 0, ''], ['bo_qua', 0, ''], ['bo_qua', 0, '']]);
+const guiMoi = mockRequests.slice(reqTruocBiMat);
+test('chỉ gọi AI đúng 1 lần cho file bình thường, 0 lần cho 4 file bí mật', guiMoi.length, 1);
+const jsonGui = JSON.stringify(guiMoi);
+test('file bình thường có inline token → che trước khi gửi OpenRouter, vẫn lập chỉ mục xong',
+    [theoTen('thong_bao_co_token.txt')?.trangThai, jsonGui.includes('LeakInlineToken0123456789'), jsonGui.includes('envleak0123456789'), jsonGui.includes('[đã che khoá bí mật]')],
+    ['xong', false, false, true]);
+
+// ---------- Đồng nghĩa + phiên bản nháp vs chính thức ----------
+test('timFile đồng nghĩa: "lịch giảng dạy" khớp thời khoá biểu (tkb.txt)',
+    khofile.timFile({ tuKhoa: 'lịch giảng dạy' }).file.some(f => f.ten === 'tkb.txt'),
+    true);
+viet('files/2026-11-09/1794200000010_banner_chao_mung.txt', 'Thiết kế backdrop sân khấu hội diễn văn nghệ 20/11');
+viet('files/2026-11-09/1794200000011_lich_tap_nhap.txt', 'Bản nháp lịch tổng duyệt văn nghệ ngày 18/11');
+viet('files/2026-11-09/1794200000012_lich_tap_chinh_thuc.txt', 'Lịch tổng duyệt văn nghệ ngày 18/11 áp dụng chính thức');
+khofile.quetKhoFile();
+await khofile.lapChiMuc();
+test('timFile đồng nghĩa: "khẩu hiệu" khớp backdrop/banner chào mừng',
+    khofile.timFile({ tuKhoa: 'khẩu hiệu' }).file.some(f => f.ten === 'banner_chao_mung.txt'),
+    true);
+{
+    const dsTen = khofile.timFile({ tuKhoa: 'tổng duyệt văn nghệ' }).file.map(f => f.ten);
+    const iChinhThuc = dsTen.indexOf('lich_tap_chinh_thuc.txt');
+    const iNhap = dsTen.indexOf('lich_tap_nhap.txt');
+    test('timFile xếp bản chính thức cao hơn bản nháp cùng chủ đề',
+        iChinhThuc >= 0 && iNhap > iChinhThuc,
+        true);
+}
 
 server.close();
 mock.close();

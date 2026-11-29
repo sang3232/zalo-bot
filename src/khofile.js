@@ -7,12 +7,15 @@ import { moKho, cauTimFts, thoatLike } from './kho.js';
 import { chuanTenChat } from './camdoc.js';
 import { removeVietnameseTones } from './filter.js';
 import { loadConfig } from './config.js';
+import { chuanHoaVanBan } from './ngunghia.js';
 import { docFile, docDuocKhong, anhTrangQuet } from './docs.js';
 import { listDocs } from './tailieu.js';
-import { cheBiMat } from './bimat.js';
+import { cheBiMat, laFileNhayCam } from './bimat.js';
+import { phanTichFileDua } from './tinhieudua.js';
 import { dangKyThucHien, deXuat } from './troly/hanhdong.js';
 import { bus } from './bus.js';
 import { logger } from './logger.js';
+import { nenTamHoanNen, dangKyXaHangDoi } from './localai.js';
 
 /**
  * Kho file: chỉ mục các file bot giữ trong data/files (tải từ Zalo, ảnh trong tin, file thả vào hộp) và data/tai_lieu
@@ -58,8 +61,9 @@ export function duongTuyetDoi(rel) {
 const tenHienThi = (base) => base.replace(/^\d{10,}_/, '');
 const nguonTheoDuong = (rel) => (rel.startsWith('tai_lieu/') ? 'tai_lieu'
     : rel.startsWith('files/da_doc/') ? 'tha_tay'
+        : rel.startsWith('files/tro_ly/') ? 'tro_ly'
         : /\/\d{10,}_anh_[^/]*$/.test(rel) ? 'anh_zalo' : 'zalo');
-export const TEN_NGUON = { zalo: 'Tải từ Zalo', anh_zalo: 'Ảnh trong tin Zalo', tha_tay: 'Thả vào hộp file', tai_lieu: 'Tài liệu tải lên', quet: 'Có sẵn trong thư mục' };
+export const TEN_NGUON = { zalo: 'Tải từ Zalo', anh_zalo: 'Ảnh trong tin Zalo', tha_tay: 'Thả vào hộp file', tai_lieu: 'Tài liệu tải lên', quet: 'Có sẵn trong thư mục', tro_ly: 'Ảnh gửi trợ lý' };
 
 function khongDauCua(r) {
     let nhan = [];
@@ -93,6 +97,51 @@ function capNhat(id, o) {
  * @param {{ duong: string, nguon?: string, doanChat?: string, nguoiGui?: string, luc?: number, ten?: string }} f
  * @returns {number|null} mã file trong kho
  */
+// Ảnh Chủ nhân dán / thả vào ô hỏi của trợ lý: kiểu ảnh hợp lệ → đuôi + chữ ký đầu file
+const ANH_TRO_LY = {
+    'image/png': ['png', (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))],
+    'image/jpeg': ['jpg', (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+    'image/webp': ['webp', (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP'],
+    'image/gif': ['gif', (b) => b.subarray(0, 4).toString('latin1') === 'GIF8']
+};
+export const MAX_ANH_TRO_LY_MB = 8;
+
+/**
+ * Lưu ảnh Chủ nhân gửi kèm câu hỏi vào data/files/tro_ly/YYYY-MM/ và ghi vào Kho file (nguồn "tro_ly").
+ * @returns {{ ma: number, ten: string, mime: string, b64: string }}
+ */
+export function luuAnhTroLy({ ten, mime, b64 }) {
+    const kieu = ANH_TRO_LY[String(mime || '').toLowerCase()];
+    if (!kieu) throw new SortError('Chỉ nhận ảnh PNG, JPG, WEBP, GIF');
+    if (typeof b64 !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new SortError('Ảnh không hợp lệ');
+    const buf = Buffer.from(b64, 'base64');
+    if (!buf.length || buf.length > MAX_ANH_TRO_LY_MB * 1048576) throw new SortError(`Ảnh phải nhỏ hơn ${MAX_ANH_TRO_LY_MB} MB`);
+    if (!kieu[1](buf)) throw new SortError('Nội dung không đúng kiểu ảnh');
+    const now = new Date();
+    const thang = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const dir = path.join(DATA_DIR, 'files', 'tro_ly', thang);
+    fs.mkdirSync(dir, { recursive: true });
+    const goc = path.basename(String(ten || 'anh')).replace(/\.[^.]*$/, '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 60) || 'anh';
+    const duong = path.join(dir, `${Date.now()}_${goc}.${kieu[0]}`);
+    fs.writeFileSync(duong, buf, { flag: 'wx' });
+    const ma = ghiNhan({ duong, nguon: 'tro_ly', ten: `${goc}.${kieu[0]}` });
+    if (!ma) throw new SortError('Không ghi được ảnh vào Kho file');
+    return { ma, ten: `${goc}.${kieu[0]}`, mime: String(mime).toLowerCase(), b64 };
+}
+
+/** Đọc một ảnh trong Kho file để gửi model (≤ 8 MB) → { b64, mime } */
+export function docAnhKho(ma) {
+    const f = layFile(ma);
+    if (!f) throw new SortError(`Không có file mã ${ma}`);
+    const duoi = String(f.duoi || '').toLowerCase();
+    const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' }[duoi];
+    if (!mime) throw new SortError(`[F:${ma}] không phải ảnh (.${duoi || '?'}) — đọc chữ bằng doc_file`);
+    const abs = duongTuyetDoi(f.duong);
+    const st = fs.statSync(abs);
+    if (st.size > MAX_ANH_TRO_LY_MB * 1048576) throw new SortError(`Ảnh [F:${ma}] lớn quá ${MAX_ANH_TRO_LY_MB} MB`);
+    return { file: f, mime, b64: fs.readFileSync(abs).toString('base64') };
+}
+
 export function ghiNhan({ duong, nguon, doanChat = '', nguoiGui = '', luc = Date.now(), ten, baoKhiXong = false } = {}) {
     try {
         const rel = duongTuongDoi(duong);
@@ -172,6 +221,12 @@ export function quetKhoFile() {
         d.prepare('DELETE FROM file WHERE id = ?').run(r.id);
         kq.bo++;
     }
+    // Loại file trước bị bỏ qua vì bot chưa đọc được mà nay đọc được (vd .xls sau khi cài xlrd) → đọc lại
+    for (const r of d.prepare("SELECT id, duong FROM file WHERE trang_thai = 'bo_qua' AND ly_do LIKE 'bot không đọc loại file%'").all()) {
+        if (!docDuocKhong(r.duong)) continue;
+        capNhat(r.id, { trang_thai: 'cho', ly_do: 'bot đã đọc được loại file này' });
+        kq.doi++;
+    }
     if (kq.them || kq.bo || kq.doi) logger.info(`[Kho file] Quét: thêm ${kq.them}, đổi ${kq.doi}, bỏ ${kq.bo} (file không còn)`);
     return kq;
 }
@@ -228,6 +283,22 @@ async function lapMotFile(r, cfg) {
     const sha1 = r.sha1 && r.kich_thuoc === st.size && r.sua_luc === suaLuc ? r.sha1 : await bamSha1(abs, st.size);
     const coBan = { sha1, kich_thuoc: st.size, sua_luc: suaLuc };
 
+    if (laFileNhayCam(r.ten) || laFileNhayCam(path.basename(abs))) {
+        capNhat(r.id, { ...coBan, chu: '', tom_tat: '', loai: '', chu_de: '', nhan: '[]', ten_goi_y: '', trang_thai: 'bo_qua', ly_do: 'file nhạy cảm / bí mật — không đọc, không gửi AI', doc_luc: Date.now() });
+        return;
+    }
+
+    // Kiểm tra tên file đùa / meme / rác -> chuyển thẳng vào nhóm rác, không tốn AI
+    const racDau = phanTichFileDua({ tenFile: r.ten, duong: abs });
+    if (racDau.laRac) {
+        capNhat(r.id, {
+            ...coBan, chu: '', tom_tat: racDau.lyDo, loai: racDau.loai,
+            chu_de: 'Rác / Meme', nhan: JSON.stringify(['rác', 'meme']), ten_goi_y: r.ten,
+            trang_thai: 'rac', ly_do: racDau.lyDo, doc_luc: Date.now()
+        });
+        return;
+    }
+
     // Cùng nội dung với file đã đọc → dùng lại kết quả
     if (sha1) {
         const cu = d.prepare("SELECT * FROM file WHERE sha1 = ? AND id != ? AND trang_thai IN ('xong', 'khong_chu') LIMIT 1").get(sha1, r.id);
@@ -257,6 +328,10 @@ async function lapMotFile(r, cfg) {
             }
         } catch (e) {
             cachDoc = `trích chữ lỗi: ${e.message.slice(0, 120)}`;
+        }
+        if (chu && laFileNhayCam(r.ten, chu)) {
+            capNhat(r.id, { ...coBan, chu: '', tom_tat: '', loai: '', chu_de: '', nhan: '[]', ten_goi_y: '', trang_thai: 'bo_qua', ly_do: 'file chứa thông tin nhạy cảm / bí mật — không đọc, không gửi AI', doc_luc: Date.now() });
+            return;
         }
         if (!coChu(chu) && cfg.docAnhBangGLM && (ANH.test(abs) || /\.pdf$/i.test(abs))) {
             if (!conLuotAI(cfg)) {
@@ -290,7 +365,26 @@ async function lapMotFile(r, cfg) {
         capNhat(r.id, { ...coBan, chu: String(chu || '').trim().slice(0, MAX_CHU), trang_thai: 'khong_chu', ly_do: cachDoc || 'không thấy chữ', doc_luc: Date.now() });
         return;
     }
+    if (laFileNhayCam(r.ten, chu)) {
+        capNhat(r.id, { ...coBan, chu: '', tom_tat: '', loai: '', chu_de: '', nhan: '[]', ten_goi_y: '', trang_thai: 'bo_qua', ly_do: 'file chứa thông tin nhạy cảm / bí mật — không đọc, không gửi AI', doc_luc: Date.now() });
+        return;
+    }
+
+    // Kiểm tra chữ trong ảnh / file có phải nội dung chế / meme / trêu chọc không
+    const racOcr = phanTichFileDua({ tenFile: r.ten, duong: abs, textOcr: chu });
+    if (racOcr.laRac) {
+        capNhat(r.id, {
+            ...coBan, chu, tom_tat: racOcr.lyDo, loai: racOcr.loai,
+            chu_de: 'Rác / Meme', nhan: JSON.stringify(['rác', 'ảnh_chế']), ten_goi_y: r.ten,
+            trang_thai: 'rac', ly_do: racOcr.lyDo, doc_luc: Date.now()
+        });
+        return;
+    }
     chu = chu.trim().slice(0, MAX_CHU);
+    if (!daDungAI && nenTamHoanNen('kho_file')) {
+        capNhat(r.id, { ...coBan, chu, trang_thai: 'cho_ai', ly_do: 'chờ Bonsai hoạt động lại' });
+        return;
+    }
     if (!daDungAI && !conLuotAI(cfg)) {
         capNhat(r.id, { ...coBan, chu, trang_thai: 'cho_ai', ly_do: cachDoc });
         return;
@@ -330,7 +424,8 @@ export async function lapChiMuc({ toiDa = 20 } = {}) {
         const d = moKho();
         const boQua = new Set();
         while (n < toiDa) {
-            const trangThai = conLuotAI(cfg) ? "('cho', 'cho_ai')" : "('cho')";
+            const choAi = conLuotAI(cfg) && !nenTamHoanNen('kho_file');
+            const trangThai = choAi ? "('cho', 'cho_ai')" : "('cho')";
             const ds = d.prepare(`SELECT * FROM file WHERE trang_thai IN ${trangThai} ORDER BY nhan_luc DESC LIMIT 50`).all();
             const r = ds.find(x => !boQua.has(x.id));
             if (!r) break;
@@ -397,6 +492,7 @@ export function khoiDongKhoFile() {
     setTimeout(chay, 30000).unref?.();
     quetTimer = setInterval(chay, QUET_MS);
     quetTimer.unref?.();
+    dangKyXaHangDoi('kho_file', () => lapChiMuc());
 }
 
 /** Cho test */
@@ -411,32 +507,102 @@ export function dungKhoFile() {
 
 // ---------- Tra cứu ----------
 
+// Nhóm đồng nghĩa sát nghĩa cho tìm file (không gộp chéo "hóa đơn" ↔ "tiền quỹ" để giữ tìm kiếm chính xác)
+const NHOM_DONG_NGHIA_FILE = [
+    ['thoi khoa bieu', 'tkb', 'lich giang day', 'lich hoc', 'lich day', 'phan cong giang day'],
+    ['hoa don', 'bien lai', 'phieu thu', 'hoa don do'],
+    ['tien quy', 'phi lop', 'quy lop', 'dong phi', 'dong quy', 'khoan thu', 'le phi'],
+    ['de cuong', 'tai lieu on', 'he thong kien thuc'],
+    ['tuan toi', 'tuan sau'],
+    ['khau hieu', 'bang ron', 'backdrop', 'banner', 'phong nen'],
+    ['phu huynh hoc sinh', 'phu huynh', 'phhs'],
+    ['giao vien chu nhiem', 'gvcn'],
+    ['bai tap ve nha', 'btvn'],
+    ['bao hiem y te', 'bhyt']
+];
+
+function ftsDongNghiaFile(chu, hoac = false) {
+    const norm = chuanHoaVanBan(chu);
+    if (!norm) return null;
+    if (hoac) return cauTimFts(chu, { hoac: true });
+
+    let rem = ` ${norm} `;
+    const clauses = [];
+    const seen = new Set();
+    for (const group of NHOM_DONG_NGHIA_FILE) {
+        const sorted = [...group].sort((a, b) => b.length - a.length);
+        let matched = null;
+        for (const p of sorted) {
+            if (rem.includes(` ${p} `)) { matched = p; break; }
+        }
+        if (!matched) continue;
+        rem = rem.replace(new RegExp(` ${matched.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?= )`, 'g'), ' ');
+        const orTerms = group.map(p => `"${p}"`).join(' OR ');
+        const clause = `(${orTerms})`;
+        if (!seen.has(clause)) { seen.add(clause); clauses.push(clause); }
+    }
+    for (const w of rem.trim().split(/\s+/).filter(Boolean)) {
+        const term = `"${w}"`;
+        if (!seen.has(term)) { seen.add(term); clauses.push(term); }
+    }
+    if (!clauses.length) return cauTimFts(chu, { hoac });
+    return clauses.slice(0, 16).join(' AND ');
+}
+
 /**
- * Tìm file theo từ khoá (tên, tóm tắt, nhãn, chữ trong file — không dấu được), đoạn chat, người gửi, khoảng ngày nhận.
- * @returns {{ tong: number, file: object[] }}
+ * Tìm file theo từ khoá (tên, tóm tắt, nhãn, chữ trong file — không dấu & hỗ trợ đồng nghĩa sát nghĩa),
+ * đoạn chat, người gửi, khoảng ngày nhận. Hỗ trợ phân trang qua offset.
+ * @returns {{ tong: number, file: object[], offset: number, limit: number }}
  */
-export function timFile({ tuKhoa, hoac = false, doanChat, nguoiGui, tu, den, nguon, trangThai, gioiHan = 30, boQuaChat = [] } = {}) {
+export function timFile({ tuKhoa, hoac = false, doanChat, nguoiGui, tu, den, nguon, trangThai, baoGomRac = false, offset = 0, gioiHan = 30, boQuaChat = [] } = {}) {
     const dk = [];
     const ts = [];
+    const gioi = Math.max(1, Math.min(Number(gioiHan) || 30, 300));
+    const bo = Math.max(0, Math.floor(Number(offset) || 0));
     if (doanChat) { dk.push("f.khoa_chat LIKE ? ESCAPE '\\'"); ts.push(`%${thoatLike(chuanTenChat(doanChat))}%`); }
     if (nguoiGui) { dk.push("f.nguoi_gui LIKE ? ESCAPE '\\'"); ts.push(`%${thoatLike(String(nguoiGui).trim())}%`); }
     if (Number.isFinite(tu)) { dk.push('f.nhan_luc >= ?'); ts.push(tu); }
     if (Number.isFinite(den)) { dk.push('f.nhan_luc <= ?'); ts.push(den); }
     if (nguon) { dk.push('f.nguon = ?'); ts.push(nguon); }
-    if (trangThai) { dk.push('f.trang_thai = ?'); ts.push(trangThai); }
+    if (trangThai) {
+        dk.push('f.trang_thai = ?'); ts.push(trangThai);
+    } else if (!baoGomRac) {
+        dk.push("f.trang_thai != 'rac'");
+    }
     if (boQuaChat.length) {
         dk.push(`f.khoa_chat NOT IN (${boQuaChat.map(() => '?').join(', ')})`);
         ts.push(...boQuaChat.map(chuanTenChat));
     }
-    const fts = tuKhoa ? cauTimFts(tuKhoa, { hoac }) : null;
+    const fts = tuKhoa ? ftsDongNghiaFile(tuKhoa, hoac) : null;
     const tu_ = fts ? 'file f JOIN file_fts ON file_fts.rowid = f.id' : 'file f';
     if (fts) { dk.push('file_fts MATCH ?'); ts.push(fts); }
     const where = dk.length ? `WHERE ${dk.join(' AND ')}` : '';
     const d = moKho();
     const tong = d.prepare(`SELECT COUNT(*) AS n FROM ${tu_} ${where}`).get(...ts).n;
-    const thuTu = fts ? 'bm25(file_fts), f.nhan_luc DESC' : 'f.nhan_luc DESC, f.id DESC';
-    const rows = d.prepare(`SELECT f.* FROM ${tu_} ${where} ORDER BY ${thuTu} LIMIT ?`).all(...ts, Math.max(1, Math.min(Number(gioiHan) || 30, 300)));
-    return { tong, file: rows.map(doiFile) };
+    const thuTu = fts
+        ? `(bm25(file_fts)
+            + CASE WHEN f.khong_dau LIKE '%nhap%' OR f.khong_dau LIKE '%ban cu%' OR f.khong_dau LIKE '%khong phai%' THEN 50 ELSE 0 END
+            - CASE WHEN f.khong_dau LIKE '%chinh thuc%' OR f.khong_dau LIKE '%ap dung%' THEN 20 ELSE 0 END), f.nhan_luc DESC, f.id DESC`
+        : 'f.nhan_luc DESC, f.id DESC';
+    const rows = d.prepare(`SELECT f.* FROM ${tu_} ${where} ORDER BY ${thuTu} LIMIT ? OFFSET ?`).all(...ts, gioi, bo);
+    return { tong, file: rows.map(doiFile), offset: bo, limit: gioi };
+}
+
+/**
+ * File cùng tên đã có trong kho với dung lượng gần bằng `soByte` (thẻ Zalo làm tròn: lệch ≤ 1% hoặc ≤ 16 KB) và còn trên ổ
+ * → đường dẫn tuyệt đối, không có thì null. Để không tải lại file người gửi gửi lại.
+ */
+export function timFileGiong(ten, soByte) {
+    const n = Number(soByte) || 0;
+    if (!ten || n <= 0) return null;
+    const lech = Math.max(16384, n * 0.01);
+    const rows = moKho().prepare('SELECT duong FROM file WHERE ten = ? COLLATE NOCASE AND kich_thuoc BETWEEN ? AND ? ORDER BY nhan_luc DESC LIMIT 5')
+        .all(String(ten).slice(0, 260), n - lech, n + lech);
+    for (const r of rows) {
+        const abs = duongTuyetDoi(r.duong);
+        if (abs && fs.existsSync(abs)) return abs;
+    }
+    return null;
 }
 
 /** Một file kèm chữ đã trích (`chu`) */
@@ -452,7 +618,7 @@ export function thongKeFile() {
     conLuotAI(cfg);
     return {
         tong: Object.values(theo).reduce((a, b) => a + b, 0), xong: theo.xong || 0, cho: (theo.cho || 0) + (theo.cho_ai || 0),
-        khongChu: theo.khong_chu || 0, boQua: theo.bo_qua || 0, loi: theo.loi || 0,
+        khongChu: theo.khong_chu || 0, boQua: theo.bo_qua || 0, loi: theo.loi || 0, rac: theo.rac || 0,
         luotAIConLai: Math.max(0, cfg.maxPerHour - luotAI.length), batKhoFile: !!cfg.enabled
     };
 }

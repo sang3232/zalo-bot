@@ -7,6 +7,7 @@ In ra MỘT dòng JSON (ASCII): {"ok": true, "text": "...", "pages": 3, "images"
 PDF quét (trang không có lớp chữ) thì lưu ảnh nhúng vào thư_mục_ảnh để bot gửi OCR.
 """
 import datetime
+import html
 import json
 import os
 import re
@@ -103,7 +104,12 @@ def read_docx(path):
 def read_xlsx(path):
     check_zip(path)
     import openpyxl
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    # Mở bằng đối tượng file: openpyxl đòi đuôi .xlsx, mà có file .xls thật ra là xlsx bị đổi đuôi
+    with open(path, "rb") as fh:
+        return _read_openpyxl(openpyxl.load_workbook(fh, read_only=True, data_only=True))
+
+
+def _read_openpyxl(wb):
     out, size = [], 0
     try:
         for ws in wb.worksheets:
@@ -118,6 +124,69 @@ def read_xlsx(path):
                     break
     finally:
         wb.close()
+    return "\n".join(out)
+
+
+def xls_cell(c, datemode):
+    import xlrd
+    t, v = c.ctype, c.value
+    if t in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+        return ""
+    if t == xlrd.XL_CELL_DATE:
+        try:
+            d = xlrd.xldate_as_datetime(v, datemode)
+        except Exception:
+            return fmt_cell(v)
+        return fmt_cell(d.time()) if v < 1 else fmt_cell(d)
+    if t == xlrd.XL_CELL_BOOLEAN:
+        return "TRUE" if v else "FALSE"
+    return fmt_cell(v)
+
+
+def read_html_table(raw):
+    # "Excel" xuất từ phần mềm kế toán / web thường là HTML hoặc XML đổi đuôi .xls
+    t = raw.decode("utf-8-sig", errors="replace")
+    t = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", t)
+    t = re.sub(r"(?i)</t[dh]>|</(ss:)?(cell|data)>", " | ", t)
+    t = re.sub(r"(?i)</tr>|</(ss:)?row>|<br\s*/?>|</p>", "\n", t)
+    t = html.unescape(re.sub(r"<[^>]+>", " ", t))
+    lines = []
+    for line in t.split("\n"):
+        cells = [c.strip() for c in line.split(" | ") if c.strip()]
+        if cells:
+            lines.append(" | ".join(re.sub(r"\s+", " ", c) for c in cells))
+    return "\n".join(lines)
+
+
+def read_xls(path):
+    """Excel 97-2003 (.xls) — đọc bằng xlrd, chỉ lấy giá trị ô (không chạy macro)."""
+    with open(path, "rb") as fh:
+        head = fh.read(512)
+    if head.startswith(b"PK"):
+        return read_xlsx(path)          # thật ra là xlsx bị đổi đuôi
+    if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):
+        with open(path, "rb") as fh:
+            return read_html_table(fh.read())
+    import xlrd
+    wb = xlrd.open_workbook(path, on_demand=True)
+    out, size = [], 0
+    try:
+        for i in range(wb.nsheets):
+            ws = wb.sheet_by_index(i)
+            out.append(f"[Trang tính: {ws.name}]")
+            for r in range(ws.nrows):
+                cells = [v for v in (xls_cell(c, wb.datemode) for c in ws.row(r)) if v]
+                if cells:
+                    line = " | ".join(cells)
+                    out.append(line)
+                    size += len(line)
+                if size > MAX_CHARS:
+                    break
+            wb.unload_sheet(i)
+            if size > MAX_CHARS:
+                break
+    finally:
+        wb.release_resources()
     return "\n".join(out)
 
 
@@ -150,6 +219,8 @@ def main():
             text = read_docx(path)
         elif ext == ".xlsx":
             text = read_xlsx(path)
+        elif ext == ".xls":
+            text = read_xls(path)
         elif ext == ".pptx":
             text = read_pptx(path)
         else:

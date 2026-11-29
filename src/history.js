@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { readJson, debouncedWriter } from './store.js';
 import { bus } from './bus.js';
+import { chuanTenChat } from './camdoc.js';
 
 /**
  * Lịch sử tin nhắn & cảnh báo gần đây (lưu ở data/history.json): cho giao diện, và làm NGỮ CẢNH đoạn chat
@@ -33,7 +34,11 @@ export function addMessage(msg) {
         nguoiGui: String(msg.nguoiGui ?? ''),
         guiLuc: Number.isFinite(msg.guiLuc) ? msg.guiLuc : null,   // giờ gửi thật (listener đọc từ Zalo)
         isSelf: !!msg.isSelf,
-        isTest: !!msg.isTest
+        isTest: !!msg.isTest,
+        // Tin trả lời: người + chữ của tin được trích dẫn (ma = mã tin gốc trong kho, pipeline điền sau khi lưu kho)
+        ...(msg.traLoi && (msg.traLoi.nguoi || msg.traLoi.chu)
+            ? { traLoi: { nguoi: String(msg.traLoi.nguoi || '').slice(0, 200), chu: String(msg.traLoi.chu || '').slice(0, 500), ma: null } }
+            : {})
     };
     push(state.messages, item, MAX_MESSAGES);
     bus.emit('chat', item);
@@ -101,6 +106,28 @@ export function annotateMessage(id, decision) {
     bus.emit('chat-update', item);
 }
 
+/** Tin bị Zalo cắt "…" ở thanh bên → thay bằng bản đủ bot vừa đọc trong khung chat (src/docdu.js) */
+export function suaNoiDungTin(id, content) {
+    const item = state.messages.find(m => m.id === id);
+    if (!item || !content) return null;
+    item.content = String(content);
+    item.daDocDu = true;
+    writer.schedule();
+    bus.emit('chat-update', item);
+    return item;
+}
+
+/** Sửa tin bị cắt trong lịch sử khi chỉ biết đoạn chat + chữ bị cắt (đọc đủ kèm / quét lại — không có mã bản ghi) */
+export function suaTinBiCatTheoChu(doanChat, chuCu, content) {
+    const cu = String(chuCu || '').trim();
+    if (!cu || !content) return null;
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+        const m = state.messages[i];
+        if (khoaDoanChat(m) === doanChat && !m.daDocDu && String(m.content || '').trim() === cu) return suaNoiDungTin(m.id, content);
+    }
+    return null;
+}
+
 export function addAlert(alert) {
     const item = {
         id: crypto.randomUUID(),
@@ -120,16 +147,31 @@ export function getHistory() {
     return { messages: state.messages.slice(-150), alerts: state.alerts.slice(-100) };
 }
 
+const DUOI_CAT_RE = /(?:…|\.\.\.)\s*$/;
+const boCat = (s) => String(s || '').normalize('NFC').replace(DUOI_CAT_RE, '').replace(/\s+/g, ' ').trim();
+
 /**
- * Đánh dấu tin trong lịch sử giao diện (tin gần nhất cùng đoạn chat + cùng nội dung): `thuHoi` (người gửi thu hồi),
- * `luaDao` (lý do nghi lừa đảo). Trả về tin đã sửa (hoặc null).
+ * Đánh dấu tin trong lịch sử giao diện (tin gần nhất cùng đoạn chat + cùng nội dung, chịu được trường hợp một bên
+ * bị cắt "…" còn bên kia là bản đủ): `thuHoi` (người gửi thu hồi), `luaDao` (lý do nghi lừa đảo). Trả về tin đã sửa (hoặc null).
  */
 export function danhDauTinLichSu({ doanChat, noiDung, guiLuc = null }, them) {
-    const chat = String(doanChat || '');
+    const chat = chuanTenChat(doanChat);
     const nd = String(noiDung || '').trim();
+    const b = boCat(nd);
+    const ndCat = DUOI_CAT_RE.test(nd);
     for (let i = state.messages.length - 1; i >= 0; i--) {
         const m = state.messages[i];
-        if (khoaDoanChat(m) !== chat || String(m.content || '').trim() !== nd) continue;
+        if (chuanTenChat(khoaDoanChat(m)) !== chat) continue;
+        const mc = String(m.content || '').trim();
+        let khop = mc === nd;
+        if (!khop) {
+            const a = boCat(mc);
+            khop = !!a && !!b && (
+                a === b ||
+                ((ndCat || DUOI_CAT_RE.test(mc)) && Math.min(a.length, b.length) >= 2 && (a.startsWith(b) || b.startsWith(a)))
+            );
+        }
+        if (!khop) continue;
         if (guiLuc && m.guiLuc && Math.abs(m.guiLuc - guiLuc) > 120000) continue;
         Object.assign(m, them);
         writer.schedule();
