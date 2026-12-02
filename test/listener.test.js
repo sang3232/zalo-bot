@@ -507,6 +507,42 @@ try {
     test('Quét lại: Chủ nhân đang dùng cửa sổ bot → không mở', (await quetLaiTinBiCat()).lyDo, 'Chủ nhân đang dùng cửa sổ Zalo của bot');
     await page.evaluate(() => { window.__zbLanChamCuoi = 0; });
 
+    // Tin bình chọn hệ thống ở thanh bên ("X tham gia cuộc bình…"): không bị gán nhầm nguoiGui = tên nhóm & gộp doc_du_tin 1 lần mở
+    const { docDuNhieuTinKho } = await import('../src/docdu.js');
+    docDuNoiBo.xoaNhoThu();
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: '', chu: 'Bạn An tham gia cuộc bình…' })), 900);
+    test('Thanh bên tin sự kiện bình chọn: giữ isGroup=true, nguoiGui không bị điền thành tên nhóm',
+        [m[0]?.isGroup, m[0]?.nguoiGui], [true, '']);
+
+    const VOTE_1 = 'Bạn An đã tham gia cuộc bình chọn Chốt áo lớp 12A';
+    const VOTE_2 = 'Bạn Bình tham gia cuộc bình chọn Chốt áo lớp 12A';
+    await page.evaluate(([v1, v2]) => {
+        tinCho['Lớp 12A'] = [
+            { ten: 'Bí thư', dName: 'Bí thư', poll: { cauHoi: 'Chốt áo lớp 12A?', luaChon: ['Mẫu xanh (12 phiếu)', 'Mẫu đen (8 phiếu)'] } },
+            { ten: '', dName: '', chu: v1 },
+            { ten: '', dName: '', chu: v2 }
+        ];
+    }, [VOTE_1, VOTE_2]);
+    // Giả lập đúng các dòng cũ bị lưu nhầm nguoiGui = tên nhóm & isGroup = false như trong kho thực tế
+    const maP1 = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: false, nguoiGui: 'Lớp 12A', content: 'Bạn An tham gia cuộc bình…', kind: 'conv', guiLuc: Date.now() - 2000 });
+    const maP2 = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: false, nguoiGui: 'Lớp 12A', content: 'Bạn Bình tham gia cuộc bình…', kind: 'conv', guiLuc: Date.now() - 1000 });
+    const maP3 = kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: false, nguoiGui: 'Lớp 12A', content: 'Bạn Chi tham gia cuộc bình…', kind: 'conv', guiLuc: Date.now() });
+    const moTruocPoll = (await daXem()).mo;
+    const kqBatchPoll = await docDuNhieuTinKho([maP1, maP2, maP3], { choMs: 15000 });
+    const kqRetryP3 = await docDuTinKho(maP3, { choMs: 15000 });
+    await _noiBo.choTuMoXong();
+    const moSauPoll = (await daXem()).mo - moTruocPoll;
+    test('docDuNhieuTinKho + docDuTinKho: mở nhóm ĐÚNG 1 lần (2 lần bấm = vào + ra), sửa bản đủ & trả kèm thẻ bình chọn',
+        [
+            moSauPoll,
+            kho.layTin(maP1).noiDung,
+            kho.layTin(maP2).noiDung,
+            kqBatchPoll[2]?.ok,
+            kqRetryP3.ok,
+            Boolean(kqRetryP3.binhChon?.some(s => s.includes('Chốt áo lớp 12A?')))
+        ],
+        [2, VOTE_1, VOTE_2, false, false, true]);
+
     // Công tắc tắt → không mở chat, xử lý bằng bản bị cắt
     ghiConfig({ docDuTinBiCat: false });
     const mo2 = (await daXem()).mo;

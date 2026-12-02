@@ -4,7 +4,7 @@ import { exec } from 'child_process';
 import { initBrowser } from './browser.js';
 import { checkLoginStatus, waitForLogin } from './auth.js';
 import { startMessageListener } from './listener.js';
-import { ganTrang, khoiDongLichTuDong, docAnhMyDocumentsBoLo } from './autoplan.js';
+import { ganTrang, khoiDongLichTuDong, docAnhMyDocumentsBoLo, xepHang } from './autoplan.js';
 import { batDauNhacLich } from './reminders.js';
 import { khoiDongSoanViec } from './soanviec.js';
 import { khoiDongGhiNho } from './ghinho.js';
@@ -13,6 +13,9 @@ import { nhapTuAppLog } from './aiusage.js';
 import { khoiDongKhoFile } from './khofile.js';
 import { khoiDongBanTin } from './bantin.js';
 import { khoiDongDOMWatchdog, dungDOMWatchdog, layBaoCaoDOMWatchdog } from './domwatchdog.js';
+import { batDauCanhPhien, dungCanhPhien, baoCanQuetQR, baoDaKetNoiLai } from './canhphien.js';
+import { khoiDongGiamSatMang, dungGiamSatMang, ganTrangMang, goTrangMang, baoDangMatKetNoi, baoDaKetNoiZalo, layTrangThaiMang, quanSatMangTrang } from './ketnoimang.js';
+import { datHamKhoiDongLai, batDauLichKhoiDongLai } from './khoidonglai.js';
 import { khoiDongNgayLe } from './ngayle.js';
 import { khoiDongTuDongXoaSuKien } from './sukien.js';
 import { khoiDongOnThi } from './onthi.js';
@@ -20,7 +23,8 @@ import { khoiDongDonLoiNhac } from './tracnghiem.js';
 import { loadConfig } from './filter.js';
 import { handleMessage } from './pipeline.js';
 import { xuLyThuHoi } from './thuhoi.js';
-import { docBuSauKhiVang } from './docbu.js';
+import { coTheTuMo } from './andaxem.js';
+import { docBuKhoangVang, docBuSauKhiVang } from './docbu.js';
 import { khoiDongQuetLai } from './docdu.js';
 import { ganTrangTietKiem } from './tietkiem.js';
 import { getAiStatus } from './ai.js';
@@ -60,7 +64,7 @@ const HEARTBEAT_TIMEOUT_MS = 15000;
 
 const botStatus = { state: 'starting', detail: '', since: Date.now() };
 function setBotStatus(state, detail = '') {
-    Object.assign(botStatus, { state, detail, since: Date.now(), domHealth: layBaoCaoDOMWatchdog() });
+    Object.assign(botStatus, { state, detail, since: Date.now(), domHealth: layBaoCaoDOMWatchdog(), mang: layTrangThaiMang() });
     bus.emit('status', { ...botStatus });
 }
 
@@ -81,12 +85,15 @@ async function main() {
     let generation = 0;
     let reconnecting = false;
     let shuttingDown = false;
+    let trinhDuyetBatDauLuc = 0;   // lúc mở trình duyệt hiện tại (src/khoidonglai.js: chạy liền 7 ngày thì mở lại)
+    let tinCuoiLuc = 0;            // lúc có tin gần nhất (không khởi động lại trình duyệt khi vừa có tin)
 
     // FIX: Đăng ký ngay từ đầu (Ctrl+C trong lúc chờ quét QR / đang reconnect vẫn đóng trình duyệt an toàn)
     const thoatAnToan = async (tinHieu) => {
         if (shuttingDown) return;
         shuttingDown = true;
         logger.info(`Đang đóng trình duyệt và dừng bot an toàn (${tinHieu})...`);
+        dungGiamSatMang();
         ketThucPhien('tắt bot');
         await dungLocalAi().catch(() => {});
         await teardown();
@@ -110,7 +117,7 @@ async function main() {
     try {
         await startServer({
             port: UI_PORT,
-            getBotStatus: () => ({ ...botStatus }),
+            getBotStatus: () => ({ ...botStatus, mang: layTrangThaiMang() }),
             onTestMessage: (msg) => handleMessage({ ...msg, isTest: true })
         });
     } catch (e) {
@@ -151,6 +158,40 @@ async function main() {
         logger.error('[Ôn thi] Không khởi động được', e.message);
     }
 
+    khoiDongGiamSatMang({
+        onTrangThaiDoi: (mang) => {
+            botStatus.mang = mang;
+            bus.emit('status', { ...botStatus });
+        },
+        onHoiPhucSauMatMang: ({ tu, sauMs }) => {
+            if (uiOnly || shuttingDown || reconnecting) return;
+            setTimeout(async () => {
+                if (shuttingDown || reconnecting || !page || page.isClosed()) return;
+                try {
+                    const obs = await quanSatMangTrang(page);
+                    if (obs.zaloBaoMatMang || sauMs >= 3 * 60000) {
+                        await xepHang(async () => {
+                            if (shuttingDown || reconnecting || !page || page.isClosed()) return;
+                            logger.info('[Mất Internet] Tải lại nhẹ trang Zalo Web để nối lại WebSocket sau khi có mạng…');
+                            await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+                            await new Promise(r => setTimeout(r, 4000));
+                        });
+                    }
+                    if (loadConfig().anDaXem?.docBu !== false && coTheTuMo().ok) {
+                        docBuKhoangVang({
+                            tu: tu - 15000,
+                            den: Date.now(),
+                            lyDo: 'vừa khôi phục sau mất Internet',
+                            toiThieuMs: 60000
+                        });
+                    }
+                } catch (e) {
+                    logger.warn(`[Mất Internet] Lỗi hậu hồi phục: ${e.message}`);
+                }
+            }, 5000).unref?.();
+        }
+    });
+
     if (uiOnly) {
         setBotStatus('ui-only', 'Chạy với --ui-only: không mở Zalo Web');
         logger.info('Chế độ chỉ giao diện (--ui-only): không mở Zalo Web. Nhấn Ctrl+C để dừng.');
@@ -160,6 +201,8 @@ async function main() {
     // Đóng phiên trình duyệt hiện tại và vô hiệu hóa mọi handler của nó
     async function teardown() {
         dungDOMWatchdog();
+        dungCanhPhien();
+        goTrangMang();
         ketThucPhien('mất kết nối Zalo');
         generation++;
         clearInterval(heartbeatTimer);
@@ -231,11 +274,13 @@ async function main() {
             const browser = await initBrowser(isHeadless);
             browserContext = browser.context;
             page = browser.page;
+            trinhDuyetBatDauLuc = Date.now();
 
             // 1. Kiểm tra trạng thái đăng nhập
             const authStatus = await checkLoginStatus(page);
 
             if (!authStatus.isLoggedIn) {
+                baoCanQuetQR({ headless: isHeadless });   // kêu còi + báo giao diện (tối đa 1 lần / giờ) — src/canhphien.js
                 if (isHeadless) {
                     logger.warn('Bạn chưa đăng nhập và đang chạy ở chế độ ẩn (HEADLESS=true).');
                     logger.warn('Vui lòng tắt bot rồi chạy quet-qr.bat (hoặc npm run dev) để quét mã QR.');
@@ -251,15 +296,23 @@ async function main() {
 
             // 2. Bắt đầu lắng nghe tin nhắn
             setBotStatus('connecting', 'Đang ghi nhớ tin nhắn cũ (không báo động tin cũ)');
-            await startMessageListener(page, handleMessage, { onThuHoi: xuLyThuHoi });
+            await startMessageListener(page, (...a) => { tinCuoiLuc = Date.now(); return handleMessage(...a); }, { onThuHoi: xuLyThuHoi });
             watchSession(page);
             ganTrang(page);   // file tải về trong trình duyệt của bot → lịch tự động
             ganTrangTietKiem(page).catch(() => {});   // đồng hồ dữ liệu + tải lại trang khi phình to (src/tietkiem.js)
             khoiDongDOMWatchdog(page);
+            // Zalo đăng xuất giữa chừng / giao diện Zalo đổi → kêu còi + báo (trước đây bot im lặng) — src/canhphien.js
+            batDauCanhPhien(page, {
+                khiDangXuat: (lyDo) => setBotStatus('qr', lyDo),
+                khiDangNhapLai: () => { attemptReconnect().catch(() => {}); }
+            });
 
             // Reset retry count khi kết nối thành công
             retryCount = 0;
+            baoDaKetNoiZalo();
+            ganTrangMang(page).catch(() => {});
             setBotStatus('running');
+            baoDaKetNoiLai();
             logger.info('🟢 Bot đang chạy và giám sát tin nhắn Zalo 24/7. Nhấn Ctrl+C để dừng.');
             const vang = baoKhoangVang();
             // Chưa mở chat nào → mở My Documents (tin gửi vào đó: chữ đầy đủ, ảnh, file) + đọc bù ảnh 24 giờ qua
@@ -288,6 +341,7 @@ async function main() {
                 let cho = RETRY_DELAY_MS;
                 if (loiMang) {
                     cho = CHO_MANG_MS[Math.min(lanChoMang++, CHO_MANG_MS.length - 1)];
+                    baoDangMatKetNoi('Không kết nối được tới Zalo Web');
                     setBotStatus('reconnecting', `Mất mạng — thử lại sau ${cho / 1000} giây`);
                     logger.info(`📶 Mạng có vấn đề — chờ ${cho / 1000} giây rồi kết nối lại (không tính vào ${MAX_RETRIES} lượt thử)`);
                 } else {
@@ -314,6 +368,29 @@ async function main() {
             reconnecting = false;
         }
     }
+
+    // Đóng ÊM trình duyệt của bot rồi mở lại: Edge thay bản vá đã tải nếu không còn cửa sổ Edge nào khác (src/khoidonglai.js)
+    async function khoiDongLaiTrinhDuyet(lyDo = 'theo yêu cầu') {
+        if (reconnecting || shuttingDown) return false;
+        reconnecting = true;
+        let kq = false;
+        try {
+            logger.info(`♻️ Khởi động lại trình duyệt của bot: ${lyDo}`);
+            setBotStatus('reconnecting', `Khởi động lại trình duyệt (${lyDo})`);
+            await teardown();
+            await new Promise(resolve => setTimeout(resolve, 4000));   // chờ Edge thoát hẳn để kịp thay bản cập nhật
+            kq = await connectOnce();
+        } finally {
+            reconnecting = false;
+        }
+        if (kq === true) return true;
+        attemptReconnect(kq === 'mang').catch(() => {});
+        return false;
+    }
+    datHamKhoiDongLai(khoiDongLaiTrinhDuyet);
+    batDauLichKhoiDongLai({
+        layTrangThai: () => ({ dangChay: botStatus.state === 'running' && !reconnecting && !shuttingDown, batDauLuc: trinhDuyetBatDauLuc, tinCuoiLuc })
+    });
 
     const lanDau = await connectOnce();
     if (lanDau !== true) {

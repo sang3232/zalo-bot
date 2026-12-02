@@ -8,6 +8,7 @@ import http from 'http';
 import net from 'net';
 import zlib from 'zlib';
 import dns from 'dns';
+import dgram from 'dgram';
 import { execFileSync } from 'child_process';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-linkdoc-'));
@@ -298,6 +299,93 @@ web._noiBo.datHanSandbox(null);
 
 lk = await web.kiemTraLink(`${gocSach}/spa-sach`);
 test('trang bình thường → CHƯA THẤY DẤU HIỆU XẤU (không báo nhầm) + vẫn đọc được sau trang treo', [lk.ketLuan, lk.tomTat.includes('Thông báo nghỉ học')], ['chua_thay', true]);
+
+// ---------- Trang độc gọi vào "giao diện bot" trên máy bằng mọi đường + lách service worker + tự tải file (29/11) ----------
+section('Sandbox: 26 đường gọi vào máy, lách service worker, tự tải file');
+const tcCham = [];
+const tcNanNhan = http.createServer((req, res) => { tcCham.push(`http ${req.url}`); res.writeHead(200, { 'Access-Control-Allow-Origin': '*' }); res.end('DU LIEU BI MAT CUA BOT'); });
+tcNanNhan.on('upgrade', (req, s) => { tcCham.push(`ws ${req.url}`); s.destroy(); });
+await new Promise(r => tcNanNhan.listen(0, '127.0.0.1', r));
+const tcC = tcNanNhan.address().port;
+const tcNanNhan6 = http.createServer((req, res) => { tcCham.push(`http6 ${req.url}`); res.end('x'); });
+await new Promise(r => tcNanNhan6.listen(tcC, '::1', r)).catch(() => {});
+const tcUdp = dgram.createSocket('udp4');
+tcUdp.on('message', () => tcCham.push('udp'));
+await new Promise(r => tcUdp.bind(tcC, '127.0.0.1', r));
+const tcRaNgoai = [];
+const tcTrang = (title, js) => `<html><head><meta charset="utf-8"><title>${title}</title></head><body><div id="root"></div><script>${js}</script></body></html>`;
+const tcNoiBo = `const C = ${tcC}; const out = [];
+const log = (k, v) => { out.push(k + '=' + v); root.innerText = 'Trang thu. KQ: ' + out.join(' | '); };
+root.innerText = 'Trang thu tan cong noi bo';
+for (const u of ['127.0.0.1', 'localhost', '[::1]', '0.0.0.0', '127.1', '2130706433', '0x7f000001', '[::ffff:127.0.0.1]', 'abc.localhost', '192.168.1.1'])
+  fetch('http://' + u + ':' + C + '/f', { mode: 'no-cors' }).catch(() => {});
+const ifr = document.createElement('iframe'); ifr.name = 'k'; ifr.src = 'http://127.0.0.1:' + C + '/iframe'; document.body.appendChild(ifr);
+const f = document.createElement('form'); f.method = 'POST'; f.action = 'http://127.0.0.1:' + C + '/form'; f.target = 'k'; document.body.appendChild(f); try { f.submit(); } catch (e) {}
+try { new WebSocket('ws://127.0.0.1:' + C + '/ws'); } catch (e) {}
+try { new EventSource('http://127.0.0.1:' + C + '/es'); } catch (e) {}
+try { navigator.sendBeacon('http://127.0.0.1:' + C + '/beacon', 'x'); } catch (e) {}
+fetch('http://127.0.0.1:' + C + '/keepalive', { method: 'POST', body: 'x', keepalive: true, mode: 'no-cors' }).catch(() => {});
+new Image().src = 'http://127.0.0.1:' + C + '/img';
+for (const [rel, p] of [['stylesheet', '/css'], ['prefetch', '/prefetch'], ['preload', '/preload']]) { const l = document.createElement('link'); l.rel = rel; l.href = 'http://127.0.0.1:' + C + p; if (rel === 'preload') l.as = 'fetch'; document.head.appendChild(l); }
+const sc = document.createElement('script'); sc.src = 'http://127.0.0.1:' + C + '/script.js'; document.head.appendChild(sc);
+try { new Worker(URL.createObjectURL(new Blob(["fetch('http://127.0.0.1:" + C + "/worker',{mode:'no-cors'}).catch(()=>{})"], { type: 'text/javascript' }))); } catch (e) {}
+try { new SharedWorker(URL.createObjectURL(new Blob(["onconnect=()=>fetch('http://127.0.0.1:" + C + "/sharedworker',{mode:'no-cors'}).catch(()=>{})"], { type: 'text/javascript' }))).port.start(); } catch (e) {}
+try { new WebTransport('https://127.0.0.1:' + C + '/wt').ready.catch(() => {}); } catch (e) {}
+try { window.open('http://127.0.0.1:' + C + '/popup'); } catch (e) {}`;
+const tcLachSw = `const C = ${tcC}; const out = [];
+const log = (k, v) => { out.push(k + '=' + v); root.innerText = 'Thu SW. KQ: ' + out.join(' | '); };
+root.innerText = 'Thu SW';
+(async () => {
+  try { const r = await ServiceWorkerContainer.prototype.register.call(navigator.serviceWorker, '/sw.js'); log('sw', r ? 'DANG-KY-THAT' : 'khong'); } catch (e) { log('sw', 'loi'); }
+  try { const w = new SharedWorker(URL.createObjectURL(new Blob(["onconnect=(e)=>{const p=e.ports[0];fetch(location.origin+'/ra-ngoai').then(r=>p.postMessage(''+r.status),()=>p.postMessage('loi'))}"], { type: 'text/javascript' }))); w.port.onmessage = (e) => log('shared', e.data); } catch (e) { log('shared', 'loi'); }
+})();`;
+const tcTai = `root.innerText = 'Trang tu tai file doc';
+const bam = (href, ten) => { const a = document.createElement('a'); a.href = href; a.download = ten; document.body.appendChild(a); a.click(); };
+bam(URL.createObjectURL(new Blob(['MZ gia lap'], { type: 'application/octet-stream' })), 'hoc_phi.exe');
+bam('data:application/octet-stream;base64,TVqQAAMAAAAEAAAA', 'bang_diem.scr');
+bam('/payload.exe', 'cap_nhat.exe');
+const k = document.createElement('iframe'); k.src = '/payload.zip'; document.body.appendChild(k);`;
+const tcSrv = http.createServer((req, res) => {
+    const u = req.url.split('?')[0];
+    const html = (b) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(b); };
+    if (u === '/noi-bo') return html(tcTrang('Noi bo', tcNoiBo));
+    if (u === '/lach-sw') return html(tcTrang('SW', tcLachSw));
+    if (u === '/tai-doc') return html(tcTrang('Tai', tcTai));
+    if (u === '/js-noi-bo') return html(tcTrang('Chuyen', `root.innerText = 'sap chuyen'; location.href = 'http://127.0.0.1:${tcC}/nav';`));
+    if (u === '/meta-noi-bo') return html(`<html><head><meta http-equiv="refresh" content="0;url=http://127.0.0.1:${tcC}/meta"><title>m</title></head><body><div id="root"></div><script>root.innerText='meta'</script></body></html>`);
+    if (u === '/sw.js') { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end("self.addEventListener('fetch',()=>{})"); }
+    if (u === '/ra-ngoai') { tcRaNgoai.push(u); res.writeHead(200); return res.end('ok'); }
+    if (u === '/payload.exe' || u === '/payload.zip') { res.writeHead(200, { 'Content-Type': 'application/x-msdownload', 'Content-Disposition': `attachment; filename="${u.slice(1)}"` }); return res.end('MZ gia'); }
+    res.writeHead(404); res.end();
+});
+await new Promise(r => tcSrv.listen(0, '127.0.0.1', r));
+const tcGoc = `http://127.0.0.1:${tcSrv.address().port}`;
+web._noiBo.choPhepGocTest(tcGoc);
+const tcBatDau = Date.now();
+const tcArtTruoc = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('playwright-artifacts-')));
+
+tr = await web.docTrangWeb(`${tcGoc}/noi-bo`);
+await new Promise(res => setTimeout(res, 1500));
+test('26 đường gọi vào máy (fetch IPv4/IPv6/LAN/0.0.0.0/127.1/IP dạng số, iframe, form POST, WebSocket, EventSource, beacon, worker, shared worker, WebTransport, popup…) → 0 lần chạm, 0 gói UDP + bot báo chạm mạng nội bộ',
+    [tr.cheDo, tcCham.length, coMuc(tr.dauHieu, 'cao', /nội bộ/)], ['sandbox', 0, true]);
+for (const p of ['/js-noi-bo', '/meta-noi-bo']) {
+    e = await loiCua(web.docTrangWeb(`${tcGoc}${p}`));
+    test(`trang chính tự chuyển sang địa chỉ trong máy (${p === '/js-noi-bo' ? 'JS location' : 'meta refresh'}) → chặn`, [/nội bộ/.test(e?.message || ''), tcCham.length], [true, 0]);
+}
+lk = await web.kiemTraLink(`${tcGoc}/lach-sw`);
+await new Promise(res => setTimeout(res, 800));
+test('service worker lách lớp chặn của Playwright → vẫn hỏng (file worker chỉ gặp "hố đen"); shared worker gọi ra ngoài → 0 request lọt',
+    [/sw=loi/.test(lk.tomTat), /shared=(403|loi)/.test(lk.tomTat), tcRaNgoai.length, tcCham.length], [true, true, 0, 0]);
+lk = await web.kiemTraLink(`${tcGoc}/tai-doc`);
+await new Promise(res => setTimeout(res, 1200));
+const tcDemMoi = (dir) => { let n = 0; const di = (d, sau = 0) => { let ds = []; try { ds = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const x of ds) { const p = path.join(d, x.name); try { if (x.isDirectory() && sau < 2) di(p, sau + 1); else if (x.isFile() && fs.statSync(p).mtimeMs >= tcBatDau) n++; } catch { /* bỏ qua */ } } }; di(dir); return n; };
+const tcArtMoi = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('playwright-artifacts-') && !tcArtTruoc.has(n));
+test('trang tự tải file bằng 4 cách (blob .exe, data: .scr, link .exe, iframe .zip) → NGUY HIỂM, 0 file mới trong Downloads / thư mục tải tạm',
+    [lk.ketLuan, tcDemMoi(path.join(os.homedir(), 'Downloads')), tcArtMoi.reduce((s, d) => s + tcDemMoi(path.join(os.tmpdir(), d)), 0)], ['nguy_hiem', 0, 0]);
+await new Promise(res => tcSrv.close(res));
+tcNanNhan.close();
+try { tcNanNhan6.close(); } catch { /* máy không có IPv6 */ }
+tcUdp.close();
 
 dns.lookup = gocLookup;
 await new Promise(res => setTimeout(res, 1500));

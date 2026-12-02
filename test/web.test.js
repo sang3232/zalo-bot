@@ -265,7 +265,8 @@ test('hồ sơ giả anti-bot cơ bản: không lộ webdriver/HeadlessChrome, c
 
 test('cảnh báo Punycode xn-- & link rút gọn',
     [
-        web.danhGiaRuiRoUrl(new URL('https://xn--zal-6qa.vn/')).some(s => /Punycode/i.test(s)),
+        // "zalо.vn" với chữ "о" Kirin (giả mạo zalo.vn). Bản cũ "xn--zal-6qa" là punycode hỏng → new URL() ném lỗi, cả file dừng ở đây
+        web.danhGiaRuiRoUrl(new URL('https://xn--zal-ued.vn/')).some(s => /Punycode/i.test(s)),
         web.danhGiaRuiRoUrl(new URL('https://bit.ly/abc')).some(s => /rút gọn/i.test(s))
     ],
     [true, true]);

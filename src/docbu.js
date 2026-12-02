@@ -161,18 +161,23 @@ async function docBuMotChat(trang, c, { tu, den, gh }) {
     let soTin = 0;
     let soSua = 0;
     const anhFile = [];
+    const tinAnh = [];
+    const LA_ANH_TEXT = /^\[?(?:\d+\s+)?(?:hình ảnh|ảnh|image|photo)\]?$/i;
     for (const t of tin) {
         if (!(t.guiLuc >= tu && t.guiLuc <= den) || t.thuHoi) continue;
+        if (t.msgId && (Number(t.soAnh) > 0 || LA_ANH_TEXT.test(String(t.content || '').trim()))) tinAnh.push(t);
         try {
             // Kho đang giữ bản bị cắt "…" của tin này (thanh bên / log cũ) → thay bằng bản đủ
             const biCat = kho.timTinBiCat({ doanChat: t.groupName, noiDung: t.content, luc: t.guiLuc });
             if (biCat) {
                 if (kho.thayBanDu(biCat, { noiDung: t.content, msgId: t.msgId, guiLuc: t.guiLuc })) soSua++;
+                if (Number(t.soAnh) > 0) kho.boSungThongTinTin(biCat, { msgId: t.msgId, soAnh: t.soAnh, guiLuc: t.guiLuc });
                 if (t.traLoi) kho.ganTraLoi(biCat, t.traLoi);
                 continue;
             }
             const daCo = kho.timTinTuongTu({ doanChat: t.groupName, noiDung: t.content, luc: t.guiLuc, msgId: t.msgId });
             if (daCo) {
+                if (t.msgId || Number(t.soAnh) > 0) kho.boSungThongTinTin(daCo, { msgId: t.msgId, soAnh: t.soAnh, guiLuc: t.guiLuc });
                 if (t.traLoi) kho.ganTraLoi(daCo, t.traLoi);   // bản lưu từ thanh bên không biết là tin trả lời
                 continue;
             }
@@ -180,13 +185,13 @@ async function docBuMotChat(trang, c, { tu, den, gh }) {
         } catch (e) {
             logger.warn(`[Đọc bù] Không lưu được tin: ${e.message}`);
         }
-        if (t.file && !t.isSelf) anhFile.push(t);
+        if (t.file && (!t.isSelf || c.rieng)) anhFile.push(t);
     }
     const laNhom = tin.some(t => t.isGroup);
     let soAnh = 0;
     let soFile = 0;
     try {
-        soAnh = await docAnhChatDangMo(c.ten, { tuLuc: tu, denLuc: den, toiDa: gh.anhMoiChat, laNhom });
+        soAnh = await docAnhChatDangMo(c.ten, { tuLuc: tu, denLuc: den, toiDa: gh.anhMoiChat, laNhom, tinAnh, gomCuaToi: true, skipWait: true });
         for (const t of anhFile.slice(-gh.fileMoiChat)) {
             if (await taiFileChatDangMo(c.ten, t.file, { nguoiGui: t.nguoiGui, laNhom })) soFile++;
         }
@@ -234,10 +239,19 @@ async function chayDocBu({ tu, den, lyDo, toiThieuMs = VANG_TOI_THIEU_MS }) {
     logger.info(`[Đọc bù] Bắt đầu (${lyDo}): khoảng ${moTaLuc(tuThat)} → ${moTaLuc(den)}`);
     const truocDo = await tieuDeDangMo();
     const khongMo = (Array.isArray(ax.khongTuMo) ? ax.khongTuMo : []).map(chuanTenChat);
-    const ds = (await chatCoTinSau(trang, tuThat, gh.soChat))
-        .filter(c => !biCamDoc(c.ten, cfg) && !khongMo.includes(chuanTenChat(c.ten)))
-        .slice(0, gh.soChat);
-    const kq = { tu: tuThat, den, luc: Date.now(), soChat: 0, soTin: 0, soSua: 0, chat: [], dungVi: '' };
+    const uuTienChats = (cfg.khoFile?.uuTien?.doanChat || []).map(chuanTenChat).filter(Boolean);
+    const laUuTienChat = (ten) => {
+        const k = chuanTenChat(ten);
+        return uuTienChats.some(c => k === c || (c.length >= 3 && k.includes(c)));
+    };
+    let ds = (await chatCoTinSau(trang, tuThat, gh.soChat))
+        .filter(c => !biCamDoc(c.ten, cfg) && !khongMo.includes(chuanTenChat(c.ten)));
+    if (Number.isFinite(gh.soChat) && ds.length > gh.soChat) {
+        ds = [...ds].sort((a, b) => (laUuTienChat(b.ten) - laUuTienChat(a.ten)) || (!!b.chuaDoc - !!a.chuaDoc)).slice(0, gh.soChat);
+    } else {
+        ds = ds.slice(0, gh.soChat);
+    }
+    const kq = { tu: tuThat, den, luc: Date.now(), soChat: 0, soTin: 0, soSua: 0, soAnh: 0, soFile: 0, chat: [], dungVi: '' };
     try {
         for (const c of ds) {
             if (!coTheTuMo().ok) { kq.dungVi = coTheTuMo().lyDo; break; }
@@ -248,8 +262,11 @@ async function chayDocBu({ tu, den, lyDo, toiThieuMs = VANG_TOI_THIEU_MS }) {
             });
             if (!r) continue;
             kq.chat.push(r);
-            if (r.soTin) { kq.soChat++; kq.soTin += r.soTin; }
+            if (r.soTin || r.soAnh || r.soFile) kq.soChat++;
+            kq.soTin += r.soTin;
             kq.soSua += r.soSua || 0;
+            kq.soAnh += r.soAnh || 0;
+            kq.soFile += r.soFile || 0;
         }
     } finally {
         // Quay về chỗ cũ (thường là My Documents)
@@ -258,16 +275,16 @@ async function chayDocBu({ tu, den, lyDo, toiThieuMs = VANG_TOI_THIEU_MS }) {
         }
     }
     try {
-        kho.ghiDocBu({ tu: tuThat, den, soChat: kq.soChat, soTin: kq.soTin, ghiChu: kq.chat.filter(c => c.soTin).map(c => `${c.ten}: ${c.soTin}`).join('; ') });
+        kho.ghiDocBu({ tu: tuThat, den, soChat: kq.soChat, soTin: kq.soTin, ghiChu: kq.chat.filter(c => c.soTin || c.soAnh || c.soFile).map(c => `${c.ten}: ${c.soTin}${c.soAnh ? `, ${c.soAnh} ảnh` : ''}${c.soFile ? `, ${c.soFile} file` : ''}`).join('; ') });
     } catch (e) {
         logger.warn(`[Đọc bù] Không ghi được lần đọc bù: ${e.message}`);
     }
     ketQuaCuoi = kq;
-    const chiTiet = kq.chat.filter(c => c.soTin).map(c => `${c.ten} (${c.soTin})`).join(', ');
-    logger.info(`[Đọc bù] Xong: ${kq.soTin} tin từ ${kq.soChat}/${ds.length} đoạn chat${kq.soSua ? `, sửa ${kq.soSua} tin bị cắt thành bản đủ` : ''}${chiTiet ? ` — ${chiTiet}` : ''}${kq.dungVi ? ` — dừng sớm: ${kq.dungVi}` : ''}`);
+    const chiTiet = kq.chat.filter(c => c.soTin || c.soAnh || c.soFile).map(c => `${c.ten} (${[c.soTin ? `${c.soTin} tin` : '', c.soAnh ? `${c.soAnh} ảnh` : '', c.soFile ? `${c.soFile} file` : ''].filter(Boolean).join(', ')})`).join(', ');
+    logger.info(`[Đọc bù] Xong: ${kq.soTin} tin${kq.soAnh ? `, ${kq.soAnh} ảnh` : ''}${kq.soFile ? `, ${kq.soFile} file` : ''} từ ${kq.soChat}/${ds.length} đoạn chat${kq.soSua ? `, sửa ${kq.soSua} tin bị cắt thành bản đủ` : ''}${chiTiet ? ` — ${chiTiet}` : ''}${kq.dungVi ? ` — dừng sớm: ${kq.dungVi}` : ''}`);
     bus.emit('notice', {
         kind: 'doc-bu',
-        title: `📥 Đã đọc bù ${kq.soTin} tin bot bỏ lỡ`,
+        title: `📥 Đã đọc bù ${kq.soTin} tin${kq.soAnh ? ` · ${kq.soAnh} ảnh` : ''}${kq.soFile ? ` · ${kq.soFile} file` : ''} bot bỏ lỡ`,
         body: `Khoảng ${moTaLuc(tuThat)} → ${moTaLuc(den)}: ${kq.soChat ? chiTiet : 'không có tin mới nào trong khoảng này'}.${kq.soSua ? ` Sửa ${kq.soSua} tin bị cắt "…" thành bản đủ.` : ''}${kq.dungVi ? ` Dừng sớm: ${kq.dungVi}.` : ''} Không gửi "đã xem" cho ai.`,
         at: Date.now()
     });

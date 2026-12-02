@@ -85,6 +85,12 @@ const mock = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const gui = (o) => res.write(`data: ${JSON.stringify({ model: body.model, provider: 'Giả', ...o })}\n\n`);
         res.write(': OPENROUTER PROCESSING\n\n');
+        const nghi = String(r.message.reasoning_content ?? '');
+        for (let i = 0; i < nghi.length; i += 7) {
+            if (res.destroyed) return;
+            gui({ choices: [{ delta: { reasoning_content: nghi.slice(i, i + 7) } }] });
+            if (r.chamMs) await sleep(r.chamMs);
+        }
         const chu = String(r.message.content ?? '');
         for (let i = 0; i < chu.length; i += 7) {
             if (res.destroyed) return;
@@ -192,7 +198,7 @@ c = ctx();
 kq = await chayLenh('tom_tat_khoang', { doan_chat: '10A1', tu: ngay(homQua), den: ngay(homQua) }, c);
 test('tóm tắt khoảng: có tóm tắt + ý chính kèm mã tin thật', kq.text.includes('Lớp nhắc nộp đề cương') && kq.text.includes(`[T:${maDeCuong}]`), true);
 test('tóm tắt khoảng: mã tin AI bịa bị bỏ', kq.text.includes('999999') || c.nguon.has('T:999999'), false);
-test('32 lệnh có mô tả + tham số (thêm kiem_tra_link)', danhSachLenh().length === 32 && danhSachLenh().some(t => t.function.name === 'kiem_tra_link') && danhSachLenh().every(t => t.function.parameters.type === 'object'), true);
+test('33 lệnh có mô tả + tham số (thêm kiem_tra_link, kham_pha_web)', danhSachLenh().length === 33 && danhSachLenh().some(t => t.function.name === 'kiem_tra_link') && danhSachLenh().some(t => t.function.name === 'kham_pha_web') && danhSachLenh().every(t => t.function.parameters.type === 'object'), true);
 kq = await chayLenh('dem_tin', {}, ctx());
 test('đếm tin: tổng + theo ngày + theo đoạn chat, bỏ đoạn cấm đọc', [kq.text.startsWith('4 tin'), kq.text.includes(`${ngay(homQua)} (`), kq.text.includes('Lớp 10A1 (nhóm) 3'), kq.text.includes('Bí Mật')], [true, true, true, false]);
 kq = await chayLenh('dem_tin', { doan_chat: 'me', tu: ngay(homKia), den: ngay(homKia) }, ctx());
@@ -744,6 +750,74 @@ test('Tin bị cắt + thu hồi: dongTin ghi rõ không thể đọc bù, doc_d
             Boolean(kqDxMM.ok && kqDuyetMM?.ketQua?.includes('Họp CLB AI cuối tuần'))
         ],
         [true, true, true]);
+}
+
+// ═══════════════════════════════════════════════════
+section('Trạng thái đang suy nghĩ (reasoning) & luồng stream');
+{
+    const { docLuong } = await import('../src/llm.js');
+    const luongGia = async function* (ds) { for (const x of ds) yield new TextEncoder().encode(x); };
+
+    // 1. reasoning_content + reasoning
+    const nghiA = [];
+    const chuA = [];
+    const kqA = await docLuong(luongGia([
+        'data: {"choices":[{"delta":{"reasoning_content":"Bước 1: "}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning":"tìm kho tin."}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Đã xong."}}]}\n\n',
+        'data: [DONE]\n\n'
+    ]), { onChu: c => chuA.push(c), onNghi: c => nghiA.push(c) });
+    test('docLuong tách reasoning_content / reasoning khỏi content',
+        [nghiA.join(''), chuA.join(''), kqA.message.reasoning, kqA.message.content],
+        ['Bước 1: tìm kho tin.', 'Đã xong.', 'Bước 1: tìm kho tin.', 'Đã xong.']);
+
+    // 2. <think>...</think> cắt ngang giữa nhiều mẩu mạng, giữ nguyên ký tự "<" toán học
+    const nghiB = [];
+    const chuB = [];
+    const kqB = await docLuong(luongGia([
+        'data: {"choices":[{"delta":{"content":"<th"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"ink>Suy nghĩ "}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"x < y</thi"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"nk>\\n\\nTrả lời: a < b."}}]}\n\n',
+        'data: [DONE]\n\n'
+    ]), { onChu: c => chuB.push(c), onNghi: c => nghiB.push(c) });
+    test('docLuong tách <think>...</think> cắt ngang chunk, giữ nguyên toán tử "<"',
+        [nghiB.join(''), chuB.join(''), kqB.message.reasoning, kqB.message.content],
+        ['Suy nghĩ x < y', 'Trả lời: a < b.', 'Suy nghĩ x < y', 'Trả lời: a < b.']);
+
+    // 3. hoiTroLy phát sự kiện nghi + tro-ly-trang-thai (suy_nghi -> chay_lenh -> suy_nghi -> tra_loi)
+    const trangThaiSK = [];
+    const troLySK = [];
+    const onTt = (e) => trangThaiSK.push(e);
+    const onTl = (e) => troLySK.push(e);
+    bus.on('tro-ly-trang-thai', onTt);
+    bus.on('tro-ly', onTl);
+    kichBan = theoThuTu([
+        { message: { role: 'assistant', reasoning_content: 'Cần đếm tin trước đã.', content: null, tool_calls: [goi('dem_tin', {})] } },
+        { message: { role: 'assistant', reasoning_content: 'Đã đủ dữ liệu.', content: 'Kết quả đã sẵn sàng.' } }
+    ]);
+    const rNghi = await hoiTroLy({ cauHoi: 'Kiểm tra luồng suy nghĩ của trợ lý' });
+    bus.off('tro-ly-trang-thai', onTt);
+    bus.off('tro-ly', onTl);
+
+    const ttCuaPhien = trangThaiSK.filter(e => e.phien === rNghi.phienId).map(e => e.trangThai);
+    const tlCuaPhien = troLySK.filter(e => e.phien === rNghi.phienId);
+    const nghiStreamed = tlCuaPhien.filter(e => e.loai === 'nghi').map(e => e.nghi).join('');
+    test('hoiTroLy phát đủ tro-ly-trang-thai và lưu phần suy nghĩ vào luot',
+        [
+            ttCuaPhien,
+            nghiStreamed,
+            rNghi.luot.nghi,
+            rNghi.luot.traLoi,
+            tlCuaPhien.some(e => e.loai === 'chu')
+        ],
+        [
+            ['suy_nghi', 'chay_lenh', 'suy_nghi', 'tra_loi'],
+            'Cần đếm tin trước đã.Đã đủ dữ liệu.',
+            'Cần đếm tin trước đã.\n\nĐã đủ dữ liệu.',
+            'Kết quả đã sẵn sàng.',
+            true
+        ]);
 }
 
 server.close();

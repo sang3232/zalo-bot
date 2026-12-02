@@ -58,6 +58,10 @@
         <span>Ghi nhớ</span>
         <span class="badge" id="memoryCount" hidden></span>
       </button>
+      <a class="nav-item" href="/explorer" target="_blank" rel="noopener" title="Cho link, xem Bonsai khám phá trang trong sandbox cô lập">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>
+        <span>Khám phá web</span>
+      </a>
 
       <p class="nav-label">Hệ thống</p>
       <button class="nav-item" type="button" data-view="settings">
@@ -72,6 +76,7 @@
         <div class="status-row"><span class="dot" id="aiDot"></span><span id="aiText">AI: …</span></div>
         <div class="status-row localai-row" id="localAiRow" hidden><span class="dot" id="localAiDot"></span><span id="localAiText">Bonsai: …</span></div>
         <div class="status-row dom-row"><span class="dot" id="domDot"></span><span id="domText">DOM: …</span></div>
+        <div class="status-row net-row"><span class="dot" id="netDot"></span><span id="netText">Internet: đang kiểm tra…</span></div>
         <div class="status-row conn-row"><span class="dot" id="connDot"></span><span id="connText">Máy chủ: đang kết nối</span></div>
       </div>
       <div class="theme-switch" id="themeSwitch" role="group" aria-label="Giao diện sáng / tối">
@@ -97,6 +102,14 @@
           <p id="domBannerDesc">Một số bộ chọn không khớp. Bấm để kiểm tra lại.</p>
         </div>
         <button class="btn btn-sm" type="button" id="btnCheckDom">Kiểm tra lại</button>
+      </div>
+      <div class="banner banner-warn" id="netBanner" data-tone="danger" hidden>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        <div class="banner-body">
+          <strong id="netBannerTitle">Mất kết nối Internet</strong>
+          <p id="netBannerDesc">Zalo Web tạm ngưng nhận tin mới cho tới khi có mạng lại.</p>
+        </div>
+        <button class="btn btn-sm" type="button" id="btnCheckNet">Kiểm tra mạng</button>
       </div>
 
       <div class="stats">
@@ -138,6 +151,7 @@
               <div class="segmented" id="ovMsgMode">
                 <button type="button" data-ov-mode="all" class="is-active">Tất cả</button>
                 <button type="button" data-ov-mode="urgent">Khẩn</button>
+                <button type="button" data-ov-mode="image">Có ảnh</button>
                 <button type="button" data-ov-mode="recalled">Thu hồi</button>
               </div>
             </div>
@@ -377,6 +391,7 @@
               </select>
             </label>
             <label class="check"><input type="checkbox" name="khan"> Chỉ tin khẩn</label>
+            <label class="check"><input type="checkbox" name="anh"> Chỉ có ảnh</label>
             <label class="check"><input type="checkbox" name="thuhoi"> Chỉ tin bị thu hồi</label>
             <button class="btn btn-primary" type="submit">Tìm</button>
           </div>
@@ -573,6 +588,26 @@
         </div>
       </header>
       <ul class="action-list" id="filePending" hidden></ul>
+      <div class="card quarantine-card" id="quarantineCard" hidden>
+        <div class="card-head">
+          <div>
+            <h2>Khu cách ly <span class="badge tone-warn" id="quarantineCount" hidden></span></h2>
+            <p class="muted small">File tải từ Zalo mà mở ra là chạy được mã (.py, .sh, .html, file nén, Office có macro…) được giữ ở đây dưới tên vô hại — bấm đúp không chạy. Bot quét bằng Microsoft Defender và soi dấu hiệu; file chỉ ra Kho file khi bạn bấm <strong>Xác nhận</strong>.</p>
+          </div>
+        </div>
+        <ul class="doc-list" id="quarantineList"></ul>
+        <details class="quarantine-done" id="quarantineDone" hidden>
+          <summary>Đã xử lý gần đây</summary>
+          <ul class="quarantine-done-list" id="quarantineDoneList"></ul>
+        </details>
+      </div>
+      <div class="file-tabs">
+        <div class="segmented" role="tablist" aria-label="Nhóm Kho file">
+          <button type="button" class="is-active" id="fileTabMain" data-file-tab="main" role="tab" aria-selected="true">Kho file chính <span class="badge" id="fileMainCount" hidden>0</span></button>
+          <button type="button" id="fileTabTrash" data-file-tab="trash" role="tab" aria-selected="false">Mục rác <span class="badge tone-warn" id="fileTrashCount" hidden>0</span></button>
+        </div>
+        <button class="btn btn-sm" type="button" id="collectNoTextBtn" hidden title="Chuyển ảnh và file không có chữ (không thuộc mục ưu tiên hay tin thu hồi) vào Mục rác để Kho file chính gọn hơn">Gom ảnh không chữ vào rác</button>
+      </div>
       <form class="card" id="fileSearch" autocomplete="off">
         <div class="row">
           <label>Tìm<input type="search" name="q" maxlength="200" placeholder="Tên, nội dung, nhãn…" title="Gõ không dấu cũng tìm được"></label>
@@ -585,6 +620,12 @@
               <option value="tha_tay">Thả vào hộp file</option>
               <option value="tai_lieu">Tài liệu</option>
               <option value="quet">Có sẵn</option>
+            </select>
+          </label>
+          <label>Loại
+            <select name="loai">
+              <option value="">Tất cả</option>
+              <option value="anh">Chỉ hình ảnh</option>
             </select>
           </label>
           <label>Trạng thái
@@ -607,9 +648,45 @@
               <option value="100">100 file</option>
             </select>
           </label>
+          <label>Sắp xếp
+            <select name="sort">
+              <option value="moi" selected>Mới nhất trước</option>
+              <option value="uu_tien">Ưu tiên trước</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" name="uutien"> Chỉ file ưu tiên</label>
+          <label class="check"><input type="checkbox" name="thuhoi"> Chỉ ảnh từ tin thu hồi</label>
         </div>
         <p class="muted small"><span id="fileStats"></span> <span id="fileInfo"></span></p>
       </form>
+      <details class="card priority-box" id="filePriorityBox">
+        <summary>
+          <span class="priority-summary-title">Danh sách ưu tiên đọc file</span>
+          <span class="muted small" id="filePrioritySummary"></span>
+        </summary>
+        <div class="priority-body">
+          <div class="row priority-grid">
+            <label>Đoạn chat ưu tiên <small>(mỗi dòng một tên)</small><textarea id="filePriorityChats" rows="3" placeholder="VD: Phòng Đào tạo&#10;Nhóm Dự án" spellcheck="false"></textarea></label>
+            <label>Người gửi ưu tiên <small>(mỗi dòng một tên)</small><textarea id="filePrioritySenders" rows="3" placeholder="VD: Sếp Minh&#10;Cô Lan" spellcheck="false"></textarea></label>
+            <label>Từ khóa ưu tiên <small>(mỗi dòng một từ — khớp tên, đoạn chat, ghi chú)</small><textarea id="filePriorityKeywords" rows="3" placeholder="VD: hop dong&#10;hoa don&#10;bao cao" spellcheck="false"></textarea></label>
+          </div>
+          <div class="priority-foot">
+            <label class="check"><input type="checkbox" id="filePriorityVip"> Tự động ưu tiên người gửi VIP (trong Cài đặt)</label>
+            <button class="btn btn-sm btn-primary" type="button" id="saveFilePriorityBtn">Lưu danh sách ưu tiên</button>
+          </div>
+          <p class="muted small priority-note">File khớp danh sách ưu tiên hoặc được bấm <b>★</b> ghim sẽ được OCR / tóm tắt trước khi có lượt AI.</p>
+        </div>
+      </details>
+      <div class="card trash-bar" id="fileTrashBar" hidden>
+        <div class="trash-info">
+          <strong>Mục rác — Ảnh &amp; file không quan trọng</strong>
+          <p class="muted small" id="fileTrashInfo"></p>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-sm" type="button" id="trashRestoreAllBtn">Khôi phục tất cả</button>
+          <button class="btn btn-sm btn-danger-ghost" type="button" id="trashEmptyBtn">Dọn sạch mục rác</button>
+        </div>
+      </div>
       <ul class="doc-list" id="fileList"></ul>
       <div class="pagination" id="filePagination" hidden>
         <button class="btn btn-sm" type="button" id="filePrevBtn">← Trước</button>
@@ -868,6 +945,12 @@
                 <label>Kho file: số file đọc AI tối đa / giờ<input type="number" name="khoFileMaxPerHour" min="0" max="500"></label>
                 <label>Kho file: dung lượng tối đa mỗi file (MB)<input type="number" name="khoFileMaxMB" min="1" max="200"></label>
               </div>
+              <div class="row priority-settings">
+                <label>Kho file: đoạn chat ưu tiên <small>(mỗi dòng một tên)</small><textarea name="khoFilePriorityChats" rows="2" spellcheck="false"></textarea></label>
+                <label>Kho file: người gửi ưu tiên <small>(mỗi dòng một tên)</small><textarea name="khoFilePrioritySenders" rows="2" spellcheck="false"></textarea></label>
+                <label>Kho file: từ khóa ưu tiên <small>(mỗi dòng một từ)</small><textarea name="khoFilePriorityKeywords" rows="2" spellcheck="false"></textarea></label>
+              </div>
+              <label class="switch"><input type="checkbox" name="khoFilePriorityVip"><span>Kho file: tự động ưu tiên người gửi VIP</span></label>
               <p class="muted small">OCR cục bộ dùng Python ONNX ngay trên máy (miễn phí, không gửi ảnh ra ngoài). Kho file tự quét <code>data/files</code>, <code>data/hop_file</code> và <code>data/tai_lieu</code>.</p>
             </div>
 
@@ -957,6 +1040,10 @@
             <label class="switch"><input type="checkbox" id="autostartToggle" disabled><span>Tự chạy bot khi đăng nhập Windows (cửa sổ thu nhỏ)</span></label>
             <p class="muted small" id="autostartState">Đang kiểm tra…</p>
             <p class="muted small">Bật = tạo lối tắt trong thư mục Startup của tài khoản Windows này (không cần quyền admin). Ổ chứa bot chưa cắm hoặc bot đang chạy rồi thì lối tắt tự bỏ qua.</p>
+            <h3 class="set-sub">Bản vá trình duyệt của bot</h3>
+            <p class="small browser-upd" id="browserUpdState">Đang kiểm tra…</p>
+            <button class="btn" type="button" id="browserRestartBtn">Khởi động lại trình duyệt của bot</button>
+            <p class="muted small">Edge chỉ thay bản vá khi mọi cửa sổ Edge đã đóng, mà trình duyệt của bot thì mở liên tục. Bot tự khởi động lại trình duyệt lúc 3–5 giờ sáng khi Edge có bản vá đang chờ hoặc đã chạy liền 7 ngày (10 phút không có tin mới). Lúc đó cửa sổ Edge khác còn mở thì bản vá chờ hôm sau.</p>
           </div>
 
           <div class="card" id="backupCard">
@@ -985,6 +1072,33 @@
   <div class="drawer-head"><h2 id="sourceTitle">Nguồn</h2><button class="icon-btn" type="button" id="sourceClose" aria-label="Đóng"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div class="drawer-body" id="sourceBody"></div>
 </aside>
+
+<div class="image-modal" id="imageModal" hidden role="dialog" aria-modal="true" aria-labelledby="imageModalTitle">
+  <div class="image-modal-backdrop" id="imageModalBackdrop"></div>
+  <div class="image-modal-panel">
+    <div class="image-modal-head">
+      <div class="image-modal-meta">
+        <strong id="imageModalTitle">Ảnh</strong>
+        <span class="badge tone-warn" id="imageModalRecalled" hidden>↩️ Đã thu hồi</span>
+        <span class="muted small" id="imageModalSub"></span>
+      </div>
+      <div class="image-modal-tools">
+        <button class="btn btn-sm" type="button" id="imageModalPrev" aria-label="Ảnh trước">← Trước</button>
+        <span class="muted small" id="imageModalIndex"></span>
+        <button class="btn btn-sm" type="button" id="imageModalNext" aria-label="Ảnh sau">Sau →</button>
+        <a class="btn btn-sm" id="imageModalDownload" download>Tải xuống</a>
+        <button class="btn btn-sm" type="button" id="imageModalAsk">Hỏi trợ lý</button>
+        <button class="icon-btn" type="button" id="imageModalClose" aria-label="Đóng">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="image-modal-stage">
+      <img id="imageModalImg" src="" alt="">
+      <p class="muted small image-modal-note" id="imageModalNote" hidden></p>
+    </div>
+  </div>
+</div>
 <datalist id="chatList"></datalist>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>

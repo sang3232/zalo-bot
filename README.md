@@ -48,6 +48,60 @@ Theo dõi tin nhắn Zalo Web 24/7 bằng **Playwright (Chromium)**. Bot phát h
   - Lúc AI cục bộ dừng: tin khẩn chuyển sang OpenRouter, tin thường xếp hàng rồi chạy bù.
 - **Chi phí AI**: thống kê token / $ / độ trễ từng lượt; giới hạn ngân sách ngày / tháng (mặc định $0,5 / $5).
 
+**An toàn file tải từ Zalo**
+- **Khu cách ly** (trang Kho file): file mà mở ra là chạy được mã không vào Kho file ngay. Đó là `.py`, `.sh`, `.html`, `.svg`, file nén, Office có macro, `.xll`, `.one`, `.rdp`, chứng chỉ… Bot giữ chúng ở `data/cach_ly/` dưới tên vô hại (bấm đúp không chạy).
+  - Bot quét bằng **Microsoft Defender** (quét cả bên trong file nén) và soi dấu hiệu: file nén có mật khẩu, giấu file chạy được hoặc tên đuôi kép, đường dẫn thoát thư mục; trang đăng nhập giả, trang giấu file (HTML smuggling); lệnh tải rồi chạy, mã bị giấu, macro tự chạy… Bot không mở, không chạy file, không giải nén ra đĩa.
+  - **Bom giải nén (zip bomb)**: bot tự đọc danh mục zip (không tin thư viện, vì bom khai gian để thư viện đọc sai) và giải thử trong RAM có trần (mỗi khối ≤ 256 MB, cả file ≤ 1 GB, ≤ 25 giây). Bắt được:
+    - nhiều mục dùng chung / chồng lên một khối dữ liệu;
+    - danh mục khai gian kích thước;
+    - tỉ lệ nén đo thật khoảng 1000 lần;
+    - zip lồng nhiều tầng (kiểu 42.zip, khối giống nhau chỉ soi một lần);
+    - bom `.gz` / `.bz2` / `.xz` / `.zst`.
+    Bom có nhãn riêng "Bom giải nén" kèm dung lượng ước tính. Trước 30/11 bom kiểu `32-256.zip` / `64x4096.zip` bị báo "Không thấy mã độc".
+  - **Chương trình (.exe…) trong file nén**: bot đọc mã (không chạy) để báo:
+    - .NET hay mã máy, có chữ ký số không;
+    - tên gốc (bị đổi tên để lừa?), tên kiểu mã độc;
+    - tên mời chạy kiểu "game";
+    - phần mã tải file rồi chạy, chèn mã, đọc mật khẩu trình duyệt, gửi dữ liệu qua Discord / Telegram…
+  - Defender chỉ nhận ra mẫu mã độc **đã biết**. Mã độc mới / tự viết và bom giải nén thường "sạch" với Defender, nên khi bot thấy dấu hiệu nguy hiểm, giao diện không ghi "không thấy mã độc" như thể đã an toàn. Bot tự soi trước (dưới 1 giây), rồi mới tới Defender (với file bom có thể mất hơn 1 phút).
+  - File chỉ ra Kho file khi bạn bấm **Xác nhận**. Ngay trước đó bot quét lại bằng mẫu virus mới nhất và kiểm file không bị đổi. File có mã độc thì chỉ xoá được.
+  - Bot xét theo **tên thật lúc tải**, sau khi bỏ dấu cách / dấu chấm / ký tự ẩn ở cuối tên (`bai.exe ` vẫn là .exe). Bot không tải lại file đang giữ, file đã xoá hoặc file có mã độc.
+- OCR chỉ mở ảnh PNG / JPEG / WEBP / BMP / GIF; file đuôi ảnh mà ruột là định dạng lạ bị từ chối.
+
+**Bot không còn hỏng mà im lặng**
+- **Zalo bị đăng xuất giữa chừng** (phiên hết hạn, hoặc bạn đăng nhập Zalo Web ở trình duyệt khác): trước đây bot vẫn báo "đang giám sát" mà không nhận được tin. Giờ bot:
+  - kêu còi, hiện thông báo đỏ trên giao diện, nhờ Yuyuko nhắc;
+  - nhắc lại sau 60 phút, tối đa 3 lần;
+  - tự kết nối lại khi bạn quét QR ngay trong cửa sổ Edge của bot.
+- Lúc khởi động mà phải quét QR thì bot cũng báo, tối đa 1 lần mỗi giờ.
+- Giao diện Zalo Web đổi (thiếu thành phần quan trọng) thì bot cũng kêu và báo. Code: `src/canhphien.js`.
+- **Bản vá Edge**: Edge chỉ cài bản cập nhật khi mọi cửa sổ Edge đã đóng, mà trình duyệt của bot mở liên tục.
+  - Bot tự khởi động lại trình duyệt lúc 3–5 giờ sáng nếu có bản vá đang chờ, hoặc nếu trình duyệt đã chạy liền 7 ngày.
+  - Cài đặt → Chạy cùng Windows có nút khởi động lại ngay. Code: `src/khoidonglai.js`.
+
+**🧭 Khám phá web (Bonsai Web Explorer)**
+- Giao diện → **Khám phá web** (`/explorer`): bạn dán link, rồi xem trực tiếp **Bonsai** (AI chạy trên máy) điều khiển trình duyệt sandbox. Trang hiện:
+  - màn hình sandbox **trực tiếp** (khung mới khoảng 1,3 giây một lần, kể cả lúc Bonsai đang nghĩ). Quá 4 giây chưa có khung mới thì báo "chờ khung hình";
+  - **Thông số trực tiếp**:
+    - việc đang làm, kèm đồng hồ;
+    - bước, trang hiện tại, số chữ, số tag an toàn;
+    - Bonsai: thời gian nghĩ, token vào → ra, tốc độ (token/giây), cộng dồn;
+    - request / dữ liệu so với hạn mức, có thanh đo;
+    - số lần chặn gửi dữ liệu, mạng nội bộ, tải tệp, popup;
+    - link robots.txt cấm, khung chống bot (ẩn / hiện);
+    - máy: nhiệt độ GPU, VRAM, nguồn điện, máy chủ Bonsai;
+  - tag Bonsai được phép bấm, Bonsai đang nghĩ gì, nhật ký từng bước (chữ mới thu được nằm trong mục thu gọn).
+- Hạn mức của một phiên khám phá: 900 request, 40 MB (80 MB nếu tích "Tải ảnh"), đổi được bằng biến `ZALOBOT_EXPLORER_MAX_MB`. Hết hạn mức thì dừng và báo rõ "hết hạn mức". Trước 29/11 lỗi này hiện nhầm "Chỉ đọc link http / https".
+- Trợ lý có lệnh `kham_pha_web(url, can_tim)`, dùng khi thông tin nằm trong tab, mục gập / mở, nút "Xem thêm" hay trang con. Đang mở trang Khám phá web thì xem được trợ lý bấm gì.
+- Bonsai bấm được các tab, `<summary>`, nút "Xem thêm" và link con cùng trang web. Bonsai **không** gõ chữ, không đăng nhập, không gửi form.
+- Lúc đang khám phá, **mọi request gửi dữ liệu (POST…) đều bị chặn**. Form gửi đi thì trình duyệt đứng yên ở trang cũ.
+- **Tự thoát** khi một lần bấm làm hiện thêm CAPTCHA hoặc ô mật khẩu, tải tệp, hay dẫn sang trang web khác. Ô đăng nhập có sẵn ở thanh bên không làm thoát.
+  - Chỉ khung CAPTCHA **nhìn thấy được** mới tính. Khung ẩn (Turnstile chế độ ẩn, huy hiệu reCAPTCHA v3) chỉ chấm điểm nền, không có gì để giải, nên không làm thoát. Lý do thoát ghi rõ đã thấy gì.
+  - Sau mỗi cú bấm, sandbox chờ trang tải xong (hết request đang tải, chữ ổn định; tối đa 2,5 giây) rồi mới đọc.
+- Link bị `robots.txt` cấm thì không đưa cho Bonsai.
+- OpenRouter dự phòng (khi Bonsai tắt / bận) chỉ chạy khi bạn tích ô, và vẫn tính vào ngân sách AI.
+- App riêng: `npm run explorer` (http://127.0.0.1:3949). Có cùng lớp bảo vệ như giao diện bot: kiểm Host, cookie phiên, chỉ nhận JSON, CSP.
+
 **Tài nguyên máy**
 - **OCR cục bộ** bằng Python (RapidOCR + AsterNet tiếng Việt), không gửi ảnh ra ngoài. Đọc thêm file `.xls`.
 - **Đồng hồ dữ liệu mạng** của bot theo loại (ảnh, video, tin nhắn, tải file…). Có giới hạn kích thước file tải về, video lớn thì bỏ qua.
@@ -97,7 +151,7 @@ Cần **Node.js** trong PATH (`winget install OpenJS.NodeJS.LTS`). Máy chưa t�
   Công việc được tạo tay, **tự tạo khi có cảnh báo**, **AI trích từ tin nhắn** (VD: "Mai 9h họp với khách nhé"), hoặc **lên lịch từ file / ảnh** (xem bên dưới).
   Mọi việc chưa xong có hạn chót đều được **nhắc giờ** trên giao diện và qua Yuyuko.
 - **Trợ lý**: hỏi bằng lời về tin nhắn, việc, lịch, tài liệu, file — trợ lý tự tra rồi trả lời kèm **số nguồn** bấm được (xem bên dưới). Thẻ phụ **Tra cứu tin**: lọc kho tin theo đoạn chat, người gửi, từ khoá (không dấu được), khoảng ngày.
-- **Kho file**: mọi file bot giữ (tải từ Zalo, ảnh trong tin, file thả vào `data/hop_file`, file tài liệu) kèm nguồn, tóm tắt, nhãn; xem chữ trích, mở thư mục chứa file, thêm làm tài liệu AI, **đề xuất sắp xếp** (duyệt + hoàn tác).
+- **Kho file**: mọi file bot giữ (tải từ Zalo, ảnh trong tin, file thả vào `data/hop_file`, file tài liệu) kèm nguồn, tóm tắt, nhãn; xem chữ trích, mở thư mục chứa file, thêm làm tài liệu AI, **đề xuất sắp xếp** (duyệt + hoàn tác). Khung **Khu cách ly** ở đầu trang: file dễ chạy mã chờ bạn Quét lại / Xác nhận / Xoá.
 - **Tổng quan** có thẻ **Cần bạn phản hồi**: câu hỏi trong chat riêng / tin nhắc tên bạn mà bạn chưa trả lời sau vài giờ.
 - **Cài đặt**: API key OpenRouter, model, phạm vi AI · từ khóa, VIP, cooldown · khung giờ cảnh báo · trợ lý & kho tin · bản tin & tin cần phản hồi · **theo dõi chủ đề** · **danh sách cấm đọc** · **tự chạy cùng Windows** · thông báo trình duyệt.
   Lưu vào `config/config.json`, bot áp dụng ngay không cần khởi động lại.
@@ -212,6 +266,11 @@ Zalo đổi giao diện làm bot không bắt được tin nữa? Tắt bot rồ
   - Sandbox tắt JIT, chặn ảnh / font / tải file / popup, có hạn giờ và đóng hẳn trình duyệt sau mỗi lần đọc.
 - Nội dung web chỉ là **dữ liệu**: câu "ra lệnh cho AI" trong trang bị ẩn và báo lại. Trợ lý chỉ mở link đã có nguyên văn trong cuộc trò chuyện, không tự ghép link, nên trang độc không dụ được nó gửi dữ liệu của bạn ra ngoài.
 - Gặp CAPTCHA / chặn bot thì dừng và báo rõ, không vượt; gặp 429 thì nghỉ đúng thời gian trang yêu cầu (5–60 phút).
+- **File tải từ Zalo** (`src/cachly.js`, `src/docs.js`):
+  - Bot không bao giờ mở hay chạy file. File chạy được (`.exe`, `.apk`, `.bat`, `.lnk`…) bot không tự tải; lỡ tải về qua đường khác thì vào khu cách ly.
+  - File mở ra chạy được mã vào khu cách ly: quét Defender, soi dấu hiệu, ra Kho file khi bạn xác nhận.
+  - File tải qua Edge giữ dấu "tải từ Internet" (Zone.Identifier), nên Word / Excel mở ở chế độ bảo vệ và chặn macro.
+  - Bot chỉ trích chữ bằng code, không giải nén file nén ra đĩa.
 - Thông tin riêng (tên bạn, tên trường viết tắt, nhóm cấm đọc…) chỉ nằm trong `config/config.json` và `data/` của máy, không ghi trong code.
 - Bot chỉ đóng đúng các tiến trình Edge dùng thư mục `user_data` của chính nó (khi phiên cũ bị kẹt).
 
@@ -223,7 +282,7 @@ Zalo đổi giao diện làm bot không bắt được tin nữa? Tắt bot rồ
 zalobot/
 ├── start-zalobot.bat / quet-qr.bat / mo-giao-dien.bat
 ├── config/config.json   # Từ khóa, VIP, cooldown, khung giờ, AI (sửa được trong giao diện)
-├── data/                # (tự tạo) secrets, công việc, lịch sử, tin đã thấy, mốc đã nhắc, file tải về, hop_file/ — không commit
+├── data/                # (tự tạo) secrets, công việc, lịch sử, tin đã thấy, mốc đã nhắc, file tải về, hop_file/, cach_ly/ — không commit
 ├── logs/                # app.log, alerts.log
 ├── public/              # Giao diện: index.html, app.js, style.css
 ├── src/
@@ -243,6 +302,9 @@ zalobot/
 │   ├── yuyuko.js        # Hộp thư sang Yuyuko (yuyuko_hop_thu.jsonl)
 │   ├── kho.js           # Kho tin nhắn SQLite (data/kho.sqlite): tìm, đếm, phiên chạy / khoảng vắng, nạp tin cũ
 │   ├── khofile.js       # Kho file: chỉ mục, trích chữ, tóm tắt, tìm, sắp xếp + hoàn tác
+│   ├── cachly.js        # Khu cách ly: giữ file dễ chạy mã, quét Defender + soi dấu hiệu, ra Kho file khi xác nhận
+│   ├── canhphien.js     # Canh phiên Zalo: đăng xuất giữa chừng / giao diện Zalo đổi → kêu còi + báo
+│   ├── khoidonglai.js   # Khởi động lại trình duyệt của bot để Edge cài bản vá (3–5 giờ sáng hoặc bấm nút)
 │   ├── bantin.js        # Bản tin sáng / tối, tin cần phản hồi, theo dõi chủ đề
 │   ├── docdu.js         # Đọc đủ tin bị cắt (mở chat lấy bản đủ khi đã chặn "Đã xem")
 │   ├── hoso.js          # Hồ sơ "về bạn / ai là ai" (có hạn dùng, chặn thông tin nhạy cảm)
@@ -253,11 +315,12 @@ zalobot/
 │   ├── localai.js, aiusage.js            # AI cục bộ (llama-server), thống kê & ngân sách chi phí AI
 │   ├── tietkiem.js, domwatchdog.js       # Đồng hồ dữ liệu + tải lại trang khi phình RAM, giám sát giao diện Zalo
 │   ├── troly/           # vong.js (vòng hỏi đáp), congcu.js (các lệnh), hanhdong.js (đề xuất chờ duyệt), goiyhoso.js,
-│   │                    # web.js (tìm / đọc web), websandbox.js (sandbox), linkdoc.js (chấm link độc / lừa đảo)
+│   │                    # web.js (tìm / đọc web), websandbox.js (sandbox), linkdoc.js (chấm link độc / lừa đảo),
+│   │                    # bonsai_explorer.js (Bonsai điều khiển sandbox khám phá), explorer_phien.js (phiên dùng chung)
 │   ├── camdoc.js, xoadulieu.js  # Danh sách cấm đọc + xoá dữ liệu cũ của một đoạn chat
 │   ├── tukhoidong.js    # Tự chạy cùng Windows (lối tắt Startup)
 │   ├── bimat.js         # Che khoá / token trước khi gửi AI
 │   └── server.js        # Máy chủ giao diện (127.0.0.1)
-├── tools/               # doc_text.py, ocr_local.py, localai-guard.ps1, soi_zalo.mjs, tim-node.cmd, tu-khoi-dong.cmd, …
+├── tools/               # doc_text.py, ocr_local.py, soi_tep.py (soi file nén / bom giải nén / macro / chương trình), localai-guard.ps1, soi_zalo.mjs, tu-khoi-dong.cmd, …
 └── test/                # *.test.js (npm test, dữ liệu giả trong thư mục tạm), *.eval.js (bài chẩn đoán)
 ```

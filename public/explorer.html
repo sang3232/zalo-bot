@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bonsai Web Explorer</title>
+<link rel="stylesheet" href="explorer.css" />
+</head>
+<body>
+  <header>
+    <div class="title">🧭 Bonsai Web Explorer <span class="pill ok">Sandbox cô lập · chống SSRF · dừng khi gặp CAPTCHA / đăng nhập</span><a href="/" id="veBot">← Về giao diện bot</a></div>
+    <div id="bonsaiStatus" class="pill">Đang kiểm tra Bonsai…</div>
+  </header>
+
+  <section class="controls">
+    <input id="urlInput" type="url" placeholder="Link công khai muốn khám phá (vd: https://example.edu.vn/thong-bao)" />
+    <input id="goalInput" type="text" placeholder="Cần tìm gì (vd: lịch thi, học phí lớp 10)" value="Khám phá các tab/mục trên trang và thu thập đầy đủ thông tin quan trọng." />
+    <select id="stepsSelect" title="Số bước tối đa">
+      <option value="3">Tối đa 3 bước</option>
+      <option value="5" selected>Tối đa 5 bước</option>
+      <option value="6">Tối đa 6 bước</option>
+      <option value="8">Tối đa 8 bước</option>
+    </select>
+    <button id="goBtn" class="btn-go" type="button">▶ Khám phá</button>
+    <button id="stopBtn" class="btn-stop" type="button" disabled>⏹ Dừng</button>
+    <div class="checks">
+      <label class="chk"><input id="chkImg" type="checkbox" /> Tải ảnh của trang (mặc định tắt để chặn tracker và tiết kiệm hạn mức; ảnh vẫn qua tường lửa)</label>
+      <label class="chk"><input id="chkFallback" type="checkbox" /> Cho dùng OpenRouter khi Bonsai đang tắt / bận (nội dung trang sẽ gửi lên OpenRouter)</label>
+      <span id="phasePill" class="pill">Sẵn sàng</span>
+    </div>
+  </section>
+
+  <main class="main">
+    <section class="card">
+      <div class="card-hd">
+        <span>🖥️ Màn hình sandbox trực tiếp</span>
+        <span id="secBadge" class="pill">Chưa mở</span>
+      </div>
+      <div class="card-bd">
+        <div id="exitBanner" class="banner"></div>
+        <div class="screen">
+          <div class="live-bar">
+            <span id="liveDot" class="live-dot"></span>
+            <span id="liveText" class="live-text">Chưa có hình</span>
+            <span id="liveUrl" class="live-url"></span>
+          </div>
+          <div id="viewport" class="viewport">
+            <div class="placeholder">Dán link ở trên rồi bấm <strong>Khám phá</strong> để xem sandbox mở trang, lọc bảo mật và Bonsai chọn bấm từng tab an toàn. Màn hình cập nhật khoảng 1,3 giây một lần.</div>
+          </div>
+        </div>
+        <ul class="warn-list" id="warnList"></ul>
+        <div>
+          <div class="lbl">Tag / tab Bonsai được phép bấm (đã gạt đăng nhập, CAPTCHA, nút gửi, tải tệp, link sang trang khác, link robots.txt cấm):</div>
+          <div class="tags-list" id="tagsList"></div>
+        </div>
+        <ul class="rules">
+          <li>Không gõ chữ, không gửi form, không đăng nhập; mọi yêu cầu gửi dữ liệu (POST…) đều bị chặn.</li>
+          <li>Bấm làm hiện ô mật khẩu / CAPTCHA mới, tải tệp, hay dẫn sang trang web khác → tự thoát.</li>
+          <li>Mọi request đi qua tường lửa của bot (không chạm mạng nội bộ); trình duyệt dùng hồ sơ tạm, đóng là xoá.</li>
+        </ul>
+      </div>
+    </section>
+
+    <div class="col">
+      <section class="card">
+        <div class="card-hd">
+          <span>📊 Thông số trực tiếp</span>
+          <span id="elapsedPill" class="pill num">⏱ —</span>
+        </div>
+        <div class="card-bd">
+          <div class="now">
+            <div class="now-main">
+              <span class="now-lbl">Đang làm</span>
+              <span id="mPha" class="now-text">Chờ bắt đầu</span>
+            </div>
+            <div class="now-sub">
+              <span id="mPhaGiay" class="num"></span>
+              <span id="mPhaPhu"></span>
+            </div>
+          </div>
+          <div class="metrics">
+            <div class="mgroup">
+              <div class="mg-hd">Phiên</div>
+              <dl>
+                <dt>Bước</dt><dd id="mBuoc" class="num">—</dd>
+                <dt>Người mở</dt><dd id="mNguon">—</dd>
+                <dt>Trang hiện tại</dt><dd id="mTrang" class="trunc">—</dd>
+                <dt>Chữ trên trang</dt><dd id="mChu" class="num">—</dd>
+                <dt>Tag an toàn</dt><dd id="mTag" class="num">—</dd>
+              </dl>
+            </div>
+            <div class="mgroup">
+              <div class="mg-hd">Bonsai</div>
+              <dl>
+                <dt>Bộ điều khiển</dt><dd id="mModel">—</dd>
+                <dt>Lần nghĩ gần nhất</dt><dd id="mNghiGanNhat" class="num">—</dd>
+                <dt>Token vào → ra</dt><dd id="mToken" class="num">—</dd>
+                <dt>Tốc độ viết</dt><dd id="mTocDo" class="num">—</dd>
+                <dt>Cộng dồn</dt><dd id="mTong" class="num">—</dd>
+              </dl>
+            </div>
+            <div class="mgroup">
+              <div class="mg-hd">Mạng &amp; tường lửa</div>
+              <div class="meter">
+                <div class="meter-hd"><span>Request</span><span id="mReq" class="num">—</span></div>
+                <div class="bar"><i id="mReqBar"></i></div>
+              </div>
+              <div class="meter">
+                <div class="meter-hd"><span>Dữ liệu tải</span><span id="mData" class="num">—</span></div>
+                <div class="bar"><i id="mDataBar"></i></div>
+              </div>
+              <dl>
+                <dt>Chặn gửi dữ liệu</dt><dd id="mChanGhi" class="num">—</dd>
+                <dt>Chặn mạng nội bộ</dt><dd id="mNoiBo" class="num">—</dd>
+                <dt>Chặn tải tệp</dt><dd id="mTaiTep" class="num">—</dd>
+                <dt>Popup / hộp thoại tắt</dt><dd id="mPopup" class="num">—</dd>
+                <dt>Link robots.txt cấm</dt><dd id="mRobots" class="num">—</dd>
+                <dt>Khung chống bot</dt><dd id="mChongBot" class="num">—</dd>
+              </dl>
+            </div>
+            <div class="mgroup">
+              <div class="mg-hd">Máy <span class="mg-note">~12 giây/lần</span></div>
+              <div class="meter">
+                <div class="meter-hd"><span>VRAM đang dùng</span><span id="mVram" class="num">—</span></div>
+                <div class="bar"><i id="mVramBar"></i></div>
+              </div>
+              <dl>
+                <dt>Nhiệt độ GPU</dt><dd id="mNhiet" class="num">—</dd>
+                <dt>Nguồn điện</dt><dd id="mNguonDien">—</dd>
+                <dt>Máy chủ Bonsai</dt><dd id="mServer">—</dd>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-hd"><span>🧠 Bonsai suy nghĩ &amp; nhật ký từng bước</span></div>
+        <div class="card-bd">
+          <div>
+            <div class="lbl tight">Đang suy nghĩ:</div>
+            <div id="thinkBox" class="think-box">(Chờ bắt đầu…)</div>
+          </div>
+          <div>
+            <div class="lbl tight">Tổng hợp thu thập được:</div>
+            <div id="summaryBox" class="summary-box">(Chưa có báo cáo)</div>
+          </div>
+          <div>
+            <div class="lbl">Các bước đã làm:</div>
+            <div id="timeline" class="timeline"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+<script src="explorer.js"></script>
+</body>
+</html>

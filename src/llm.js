@@ -192,20 +192,75 @@ export async function goiCongCu({
 export class DungError extends Error {}
 
 /**
- * Đọc câu trả lời dạng luồng (SSE) của OpenRouter: ghép chữ (`onChu` nhận từng đoạn) và lệnh gọi (tool_calls cắt
- * nhiều gói, ghép theo index); usage nằm ở gói cuối. Gói có `error` (nhà cung cấp lỗi giữa chừng) → ném lỗi.
+ * Đọc câu trả lời dạng luồng (SSE) của OpenRouter / llama-server: tách phần suy nghĩ (`onNghi`: `reasoning_content`,
+ * `reasoning`, hoặc `<think>...</think>`) và chữ trả lời (`onChu`), ghép lệnh gọi (tool_calls); usage ở gói cuối.
  * @param {AsyncIterable<Uint8Array>} body
  * @returns {Promise<{ message: object, finish: string|null, usage: object, model?: string, provider?: string }>}
  */
-export async function docLuong(body, { onChu = null } = {}) {
+export async function docLuong(body, { onChu = null, onNghi = null } = {}) {
     const dec = new TextDecoder();
     let buf = '';
     let content = '';
+    let reasoning = '';
     const calls = [];
     let usage = {};
     let finish = null;
     let model;
     let provider;
+    let inThink = false;
+    let stripLeadingNl = false;
+    let tagBuf = '';
+    const OPEN_THINK = '<think>';
+    const CLOSE_THINK = '</think>';
+    const emitText = (s) => {
+        let t = s;
+        if (stripLeadingNl) {
+            t = t.replace(/^\s+/, '');
+            if (t) stripLeadingNl = false;
+        }
+        if (t) {
+            content += t;
+            onChu?.(t);
+        }
+    };
+    const emitThought = (s) => {
+        if (s) {
+            reasoning += s;
+            onNghi?.(s);
+        }
+    };
+    const pushContentChunk = (chunk) => {
+        tagBuf += chunk;
+        while (tagBuf) {
+            const tag = inThink ? CLOSE_THINK : OPEN_THINK;
+            const idx = tagBuf.toLowerCase().indexOf(tag);
+            if (idx >= 0) {
+                const before = tagBuf.slice(0, idx);
+                if (inThink) emitThought(before);
+                else emitText(before);
+                tagBuf = tagBuf.slice(idx + tag.length);
+                inThink = !inThink;
+                if (!inThink && !content) stripLeadingNl = true;
+                continue;
+            }
+            const lastLt = tagBuf.lastIndexOf('<');
+            if (lastLt >= 0 && tagBuf.length - lastLt < tag.length) {
+                const tail = tagBuf.slice(lastLt).toLowerCase();
+                if (tag.startsWith(tail)) {
+                    const safe = tagBuf.slice(0, lastLt);
+                    if (inThink) emitThought(safe);
+                    else emitText(safe);
+                    tagBuf = tagBuf.slice(lastLt);
+                    break;
+                }
+            }
+            const flush = tagBuf;
+            tagBuf = '';
+            if (inThink) emitThought(flush);
+            else emitText(flush);
+            break;
+        }
+    };
     const xuLy = (dong) => {
         if (!dong.startsWith('data:')) return;   // dòng ": OPENROUTER PROCESSING" giữ kết nối
         const d = dong.slice(5).trim();
@@ -220,9 +275,14 @@ export async function docLuong(body, { onChu = null } = {}) {
         if (!c) return;
         if (c.finish_reason) finish = c.finish_reason;
         const de = c.delta || {};
+        const nghiChunk = typeof de.reasoning_content === 'string'
+            ? de.reasoning_content
+            : (typeof de.reasoning === 'string'
+                ? de.reasoning
+                : (Array.isArray(de.reasoning_details) ? de.reasoning_details.map(x => x?.text || x?.content || '').join('') : ''));
+        if (nghiChunk) emitThought(nghiChunk);
         if (typeof de.content === 'string' && de.content) {
-            content += de.content;
-            onChu?.(de.content);
+            pushContentChunk(de.content);
         }
         for (const tc of de.tool_calls || []) {
             const i = Number.isInteger(tc.index) ? tc.index : calls.length;
@@ -244,16 +304,21 @@ export async function docLuong(body, { onChu = null } = {}) {
     }
     buf += dec.decode();
     if (buf.trim()) xuLy(buf.trim());
+    if (tagBuf) {
+        if (inThink) emitThought(tagBuf);
+        else emitText(tagBuf);
+        tagBuf = '';
+    }
     const goi = calls.filter(c => c && c.function.name);
-    return { message: { role: 'assistant', content: content || null, ...(goi.length ? { tool_calls: goi } : {}) }, finish, usage, model, provider };
+    return { message: { role: 'assistant', content: content || null, ...(reasoning ? { reasoning } : {}), ...(goi.length ? { tool_calls: goi } : {}) }, finish, usage, model, provider };
 }
 
 /**
- * Như goiCongCu nhưng nhận câu trả lời dạng luồng: chữ hiện dần qua `onChu`; `signal` để Chủ nhân bấm Dừng.
- * Chỉ thử lại khi lỗi xảy ra TRƯỚC khi nhận chữ đầu tiên (đã hiện chữ rồi thì báo lỗi luôn).
+ * Như goiCongCu nhưng nhận câu trả lời dạng luồng: chữ hiện dần qua `onChu`, suy nghĩ qua `onNghi`; `signal` để bấm Dừng.
+ * Chỉ thử lại khi lỗi xảy ra TRƯỚC khi nhận chữ / suy nghĩ đầu tiên.
  * @returns {Promise<{ data: { message: object, finish: string }, usage: object }>}
  */
-export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000, tag = 'Trợ lý', toolChoice = 'auto', onChu = null, signal = null }) {
+export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000, tag = 'Trợ lý', toolChoice = 'auto', onChu = null, onNghi = null, signal = null }) {
     const cfg = loadConfig();
     if (localAiDangBat(cfg)) {
         try {
@@ -264,6 +329,7 @@ export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000,
                 maxTokens,
                 stream: true,
                 onChu,
+                onNghi,
                 signal,
                 docLuongFn: docLuong,
                 tag,
@@ -293,7 +359,7 @@ export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000,
         model: model || loadConfig().troLy?.model || DEFAULT_SCHEDULE_MODEL,
         messages: cheTinNhan(messages),
         ...(tools?.length ? { tools, tool_choice: toolChoice } : {}),
-        reasoning: { effort: 'low', exclude: true },
+        reasoning: { effort: 'low' },
         provider: tuyChonNhaCungCap(loadConfig().troLy?.provider),
         usage: { include: true },
         max_tokens: maxTokens,
@@ -303,6 +369,7 @@ export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000,
     for (let attempt = 0; ; attempt++) {
         const t0 = Date.now();
         let daCoChu = false;
+        let daCoNghi = false;
         try {
             if (signal?.aborted) throw new DungError('Đã dừng');
             const hetGio = AbortSignal.timeout(TIMEOUT_MS);
@@ -329,7 +396,10 @@ export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000,
             }
             let kq;
             try {
-                kq = await docLuong(res.body, { onChu: (c) => { daCoChu = true; onChu?.(c); } });
+                kq = await docLuong(res.body, {
+                    onChu: (c) => { daCoChu = true; onChu?.(c); },
+                    onNghi: (c) => { daCoNghi = true; onNghi?.(c); }
+                });
             } catch (e) {
                 if (signal?.aborted) throw new DungError('Đã dừng');
                 if (e.name === 'TimeoutError' || e.name === 'AbortError') throw new Error(`trả lời quá ${TIMEOUT_MS / 1000} giây`);
@@ -350,7 +420,7 @@ export async function goiCongCuLuong({ messages, tools, model, maxTokens = 4000,
         } catch (err) {
             if (err instanceof DungError) throw err;
             const status = err.status;
-            const retryable = !daCoChu && (status === undefined || status === 429 || status >= 500);
+            const retryable = !daCoChu && !daCoNghi && (status === undefined || status === 429 || status >= 500);
             if (!retryable || attempt >= RETRY_DELAYS_MS.length) {
                 ghiAiUsage({ tag, model: body.model, provider: '?', latencyMs: Date.now() - t0, ok: false, error: err.message });
                 throw new Error(`[${tag}] Gọi model thất bại${status ? ` (HTTP ${status})` : ''}: ${err.message}`);

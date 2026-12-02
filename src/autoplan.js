@@ -8,8 +8,9 @@ import { createTask, listTasks, updateTask, deleteTask } from './tasks.js';
 import { bus } from './bus.js';
 import { timTheFile, theTuDom } from './filecard.js';
 import { timMocThoiGian, nenGuiGLM } from './dates.js';
-import { docFile, docDuocKhong, luuDuocKhong } from './docs.js';
+import { docFile, docDuocKhong, luuDuocKhong, phanLoaiTep } from './docs.js';
 import { ghiNhan as ghiNhanFile, timFileGiong } from './khofile.js';
+import { nhanTaiVe as nhanVaoCachLy, timTrongCachLy, khoiDongCachLy, NHAN_TRANG_THAI as NHAN_CACH_LY } from './cachly.js';
 import { congDuLieu } from './tietkiem.js';
 import { laFileNhayCam } from './bimat.js';
 import { danhGiaFile, trichLich } from './planner.js';
@@ -24,8 +25,10 @@ import { ghiNhoNgan, layGhiNho } from './ghinho.js';
 import { phanTichTinHieuDua, phanTichFileDua } from './tinhieudua.js';
 import { listHoSo } from './hoso.js';
 import { coTheTuMo, choChanTu, ghiNhanKhongThayChan } from './andaxem.js';
-import { chuanTenChat } from './camdoc.js';
+import { chuanTenChat, biCamDoc } from './camdoc.js';
 import { nenTamHoanNen, dangKyXaHangDoi } from './localai.js';
+import { timTinTuongTu, ganAnhChoTin, timTinAnhChuaGan, layTin } from './kho.js';
+import { suaAnhTin, suaAnhTinTheoKho } from './history.js';
 
 /**
  * Lịch tự động từ Zalo (GLM qua OpenRouter, mặc định z-ai/glm-5.3-flash):
@@ -67,10 +70,14 @@ const viecCho = [];            // file / ảnh vừa thấy, đang gom tin nhắ
 const choFile = [];            // GLM bảo nên đọc mà bot chưa có file → chờ file trong 24 giờ
 const daThayFile = new Map();  // khoá tên file → lúc thấy (khung chat và thanh bên cùng báo một file)
 const fileDaTai = new Map();   // khoá tên file → đường dẫn đã lưu
+const daCachLy = new Map();    // khoá tên file → mã trong khu cách ly (src/cachly.js) — file tải về nhưng bot không đọc
+const dangCachLy = (ten) => daCachLy.has(khoaTen(ten)) || !!timTrongCachLy(ten);
 const dangXuLyTay = new Set();
 const luotGoiTin = [];         // mốc các lượt GLM cho tin chữ (giới hạn mỗi giờ)
 const luotAnh = [];            // mốc các lượt lấy ảnh để OCR (giới hạn mỗi giờ)
-const daThayAnh = new Set();   // msgId của tin ảnh đã lấy
+const daThayAnh = new Set();   // msgId của tin ảnh đã xử lý OCR/lịch
+const anhDangLuu = new Map();  // msgId → Promise chụp & lưu ảnh (chống lưu trùng)
+const anhDaLuu = new Map();    // msgId → { fileIds, items, maKho, khoa, capturedAt, upgraded }
 // "huỷ / hoãn / dời / đổi / thôi / bận / đùa / troll..." — chỉ đáng xét khi đoạn chat đang có việc bot đã ghi
 const HUY_DOI_RE = /(?<![\p{L}\p{N}])(?:huỷ|hủy|huy keo|huy hen|hoãn|dời|đổi|thôi|bận|cancel|lùi|chuyển sang|chuyển qua|đùa|dua|giỡn|gion|xạo|xao|bịp|bip|troll|cá tháng tư|ca thang tu|cá tháng 4|nói chơi|noi choi|tưởng thật|tuong that)(?![\p{L}\p{N}])/iu;
 const hoiThoaiCho = new Map(); // đoạn chat → { batDau, hanYen, hanCuoi, coMoi, nguoi, laNhom } đang chờ hội thoại ngớt
@@ -133,6 +140,7 @@ export function lyDoKhongTai(ten, soByte, cfg = cauHinhLich()) {
 }
 
 function giuChoFile(job) {
+    if (dangCachLy(job.file.ten)) return;   // file đã về nhưng nằm cách ly — không chờ, không đọc
     if (choFile.some(j => khoaTen(j.file.ten) === khoaTen(job.file.ten))) return;
     choFile.push({ ...job, luc: Date.now() });
 }
@@ -153,6 +161,21 @@ export function ganTrang(page) {
     page.on('download', async (dl) => {
         try {
             const ten = dl.suggestedFilename();
+            // Xét theo TÊN THẬT lúc tải (tên trên thẻ Zalo có thể khác): file chạy được / mở ra chạy được mã (.py, .html, file nén,
+            // Office có macro…) → khu cách ly (src/cachly.js), KHÔNG vào data/files, bot không đọc để lên lịch
+            if (phanLoaiTep(ten) !== 'thuong') {
+                const nguonCL = viecCho.find(j => !j.laAnh && khoaTen(j.file.ten) === khoaTen(ten)) || choFile.find(j => khoaTen(j.file.ten) === khoaTen(ten));
+                const muc = await nhanVaoCachLy(dl, {
+                    ten, nguon: 'zalo',
+                    doanChat: nguonCL && nguonCL.khoa !== 'tay' ? nguonCL.khoa : '',
+                    nguoiGui: nguonCL && nguonCL.khoa !== 'tay' ? nguonCL.nguoiGui : ''
+                });
+                daCachLy.set(khoaTen(ten), muc.id);
+                try { congDuLieu('tai_file', muc.kichThuoc || 0); } catch { /* chỉ là số liệu */ }
+                const i = choFile.findIndex(j => khoaTen(j.file.ten) === khoaTen(ten));
+                if (i >= 0) choFile.splice(i, 1);
+                return;
+            }
             const thuMuc = path.join(FILES_DIR, homNay());
             fs.mkdirSync(thuMuc, { recursive: true });
             const duong = path.join(thuMuc, `${Date.now()}_${safeName(ten)}`);
@@ -220,6 +243,14 @@ async function taiTuDong(the) {
             logger.info(`[Lịch] "${the.ten}" đã có trong Kho file (cùng tên, cùng dung lượng) — không tải lại`);
             return true;
         }
+        // Đang giữ trong khu cách ly / bạn đã xoá / có mã độc → không tải lại
+        let cl = null;
+        try { cl = thay && soByte ? timTrongCachLy(the.ten, soByte) : null; } catch { cl = null; }
+        if (cl) {
+            daCachLy.set(khoaTen(the.ten), cl.id);
+            logger.info(`[Lịch] "${the.ten}" đã có trong khu cách ly (${NHAN_CACH_LY[cl.trangThai] || cl.trangThai}) — không tải lại`);
+            return true;
+        }
         if (thay) {
             const khung = trang.locator('[data-zalobot-tai="1"]');
             const nut = khung.locator('a.file-message__actions.download, [data-translate-title="STR_DOWNLOAD_FILE"]').first();
@@ -241,7 +272,7 @@ async function taiTuDong(the) {
         return false;
     }
     for (let i = 0; i < 40; i++) {
-        if (timFileDaCo(the.ten)) return true;
+        if (timFileDaCo(the.ten) || daCachLy.has(khoaTen(the.ten))) return true;
         await new Promise(r => setTimeout(r, 500));
     }
     logger.warn(`[Lịch] Đã bấm tải "${the.ten}" nhưng 20 giây chưa thấy file về`);
@@ -250,19 +281,38 @@ async function taiTuDong(the) {
 
 /**
  * Lấy ảnh của một tin trong khung chat (ảnh Zalo hiển thị bằng blob: URL — chỉ đọc được từ trong trang).
+ * Khi đọc bù / mở lại chat (`scrollIfNeeded`), cuộn tin vào vùng nhìn và đợi ngắn để Zalo nạp ảnh lazy-load;
+ * nếu URL ngoài bị chặn CORS mà <img> đã hiện rõ thì chụp đúng phần tử <img>.
  * @returns {Promise<Array<{ b64: string, mime: string }>>}
  */
-async function layAnhTrongTin(msgId, toiDa = 4) {
+async function layAnhTrongTin(msgId, toiDa = 4, { minBytes = 2000, scrollIfNeeded = false, waitLoadMs = 0 } = {}) {
     if (!trang || trang.isClosed() || !msgId) return [];
-    return trang.evaluate(async ({ msgId, toiDa }) => {
+    const tuTrang = await trang.evaluate(async ({ msgId, toiDa, minBytes, scrollIfNeeded, waitLoadMs }) => {
         const khung = document.getElementById(msgId);
         if (!khung) return [];
+        const SEL_ANH = 'img.zimg-el, .image-box__image img, .collage-wrapper img, .chat-message-picture img, .img-msg-v2 img, [class*="photo-message" i] img';
+        const locAnh = () => [...new Set([...khung.querySelectorAll(SEL_ANH)])]
+            .filter(img => !img.closest('.file-message__container, .image-box__preview-thumb, [class*="quote" i], .emoji-list-wrapper, .zavatar'));
+        if (scrollIfNeeded) {
+            try { khung.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { khung.scrollIntoView(); }
+            if (waitLoadMs > 0) {
+                const het = Date.now() + waitLoadMs;
+                while (Date.now() < het) {
+                    const ds = locAnh();
+                    if (ds.length && ds.every(img => img.src && (!/^https?:/i.test(img.src) || (img.complete && img.naturalWidth > 0)))) break;
+                    await new Promise(r => setTimeout(r, 120));
+                }
+            }
+        }
         const ra = [];
-        for (const img of [...khung.querySelectorAll('img.zimg-el')].slice(0, toiDa)) {
+        for (const old of document.querySelectorAll('[data-zb-anh-snap]')) old.removeAttribute('data-zb-anh-snap');
+        const imgs = locAnh().slice(0, toiDa);
+        for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
             try {
                 if (!img.src) continue;
                 const blob = await (await fetch(img.src)).blob();
-                if (!blob.type.startsWith('image/') || blob.size < 2000 || blob.size > 15 * 1048576) continue;
+                if (!blob.type.startsWith('image/') || blob.size < minBytes || blob.size > 15 * 1048576) continue;
                 const b64 = await new Promise((ok, loi) => {
                     const r = new FileReader();
                     r.onload = () => ok(String(r.result).split(',')[1] || '');
@@ -270,10 +320,32 @@ async function layAnhTrongTin(msgId, toiDa = 4) {
                     r.readAsDataURL(blob);
                 });
                 if (b64) ra.push({ b64, mime: blob.type });
-            } catch (e) { /* ảnh chưa tải xong / bị chặn — bỏ qua */ }
+            } catch (e) {
+                if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    img.setAttribute('data-zb-anh-snap', String(i));
+                    ra.push({ snapIdx: String(i), mime: 'image/jpeg' });
+                }
+            }
         }
         return ra;
-    }, { msgId, toiDa });
+    }, { msgId, toiDa, minBytes, scrollIfNeeded, waitLoadMs });
+
+    if (!tuTrang.some(x => x.snapIdx != null)) return tuTrang;
+    const ra = [];
+    for (const item of tuTrang) {
+        if (item.snapIdx == null) { ra.push(item); continue; }
+        try {
+            const loc = trang.locator(`[data-zb-anh-snap="${item.snapIdx}"]`).first();
+            const buf = await loc.screenshot({ type: 'jpeg', quality: 90, timeout: 3000 });
+            if (buf && buf.length >= minBytes && buf.length <= 15 * 1048576) {
+                ra.push({ b64: buf.toString('base64'), mime: 'image/jpeg' });
+            }
+        } catch { /* bỏ qua phần tử không chụp được */ }
+    }
+    await trang.evaluate(() => {
+        for (const el of document.querySelectorAll('[data-zb-anh-snap]')) el.removeAttribute('data-zb-anh-snap');
+    }).catch(() => {});
+    return ra;
 }
 
 // Chat với chính mình (My Documents): dòng ghim ở thanh bên + dòng phụ dưới tiêu đề khi đang mở (soi 01/10)
@@ -376,22 +448,35 @@ async function moChatTheoTen(ten) {
  */
 async function anhMoiTrongChat(tuLuc) {
     const daLuu = tenFileDaLuu();
-    const ds = await trang.evaluate((tu) => [...document.querySelectorAll('.chat-message[id^="bb_msg_id_"]')].map((el) => {
-        // Tên người gửi: dữ liệu React của tin (fiber cha cấp 2 có props.data.dName — soi 20/10)
-        let d = null;
-        const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
-        for (let f = fk ? el[fk] : null, i = 0; f && i < 8; i++, f = f.return) {
-            const x = f.memoizedProps?.data;
-            if (x && typeof x === 'object' && ('sendDttm' in x || 'cliMsgId' in x)) { d = x; break; }
-        }
-        return {
-            id: el.id,
-            ts: Number((el.id.match(/^bb_msg_id_(\d{13})/) || [])[1]),
-            soAnh: el.querySelectorAll('img.zimg-el').length,
-            nguoi: String(d?.dName || '').trim(),
-            cuaToi: el.matches('.me') || !!el.closest('.chat-item.me') || !!el.querySelector('.message-wrapper--me')
-        };
-    }).filter(x => x.ts >= tu && x.soAnh > 0), tuLuc);
+    const ds = await trang.evaluate((tu) => {
+        const SEL_ANH = 'img.zimg-el, .image-box__image img, .collage-wrapper img, .chat-message-picture img, .img-msg-v2 img, [class*="photo-message" i] img';
+        const nodes = [...document.querySelectorAll('.chat-message[id]')];
+        return nodes.map((el) => {
+            // Tên người gửi + giờ gửi: ưu tiên dữ liệu React của tin (sendDttm / serverTime / dName), rồi mới tới id khung tin
+            let d = null;
+            const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
+            for (let f = fk ? el[fk] : null, i = 0; f && i < 8; i++, f = f.return) {
+                const x = f.memoizedProps?.data;
+                if (x && typeof x === 'object' && ('sendDttm' in x || 'cliMsgId' in x || 'serverTime' in x)) { d = x; break; }
+            }
+            let ts = 0;
+            for (const v of [d?.serverTime, d?.sendDttm]) {
+                const n = Number(v);
+                if (n > 1e12 && n < 1e13) { ts = n; break; }
+            }
+            if (!ts) ts = Number((el.id.match(/^bb_msg_id_(\d{13})/) || [])[1]) || 0;
+            const anhEls = [...el.querySelectorAll(SEL_ANH)]
+                .filter(img => !img.closest('.file-message__container, .image-box__preview-thumb, [class*="quote" i], .emoji-list-wrapper, .zavatar'));
+            const soAnh = new Set(anhEls).size || (el.querySelector('.image-box__preview-thumb') && !el.querySelector('.file-message__container') ? 1 : 0);
+            return {
+                id: el.id,
+                ts,
+                soAnh,
+                nguoi: String(d?.dName || '').trim(),
+                cuaToi: el.matches('.me') || !!el.closest('.chat-item.me') || !!el.querySelector('.message-wrapper--me')
+            };
+        }).filter(x => x.ts >= tu && x.soAnh > 0);
+    }, tuLuc);
     return ds.filter(t => !daThayAnh.has(t.id) && !daLuu.some(f => f.includes(`_anh_${safeName(t.id)}_`)));
 }
 
@@ -462,7 +547,7 @@ async function chayTuMoChat(khoa, v, cfg) {
         await nghi(2500);                                                // chờ ảnh thật thay ảnh mờ xem trước
         const anh = (await anhMoiTrongChat(v.tu)).filter(t => !t.cuaToi).slice(-ANH_MOI_LAN_MO);   // các tin mới nhất
         for (const t of anh) {
-            await xuLyAnh({ ...v.msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, nguoiGui: t.nguoi || v.msg.nguoiGui, content: '[Hình ảnh]' }, khoa, v.truoc, cfg);
+            await xuLyAnh({ ...v.msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, nguoiGui: t.nguoi || v.msg.nguoiGui, content: '[Hình ảnh]', _skipWait: true }, khoa, v.truoc, cfg);
         }
         let soFile = 0;
         for (const the of v.the) {
@@ -512,7 +597,7 @@ async function layAnhMyDocuments(msg, khoa, truoc, cfg, { tuLuc = Date.now() - 5
         await nghi(2500);                                              // chờ ảnh thật thay ảnh mờ xem trước
         const ds = await anhMoiTrongChat(tuLuc);
         for (const t of ds) {
-            await xuLyAnh({ ...msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, content: '[Hình ảnh]' }, khoa, truoc, cfg);
+            await xuLyAnh({ ...msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, content: '[Hình ảnh]', _skipWait: true }, khoa, truoc, cfg);
         }
         logger.info(`[My Documents] ${ds.length ? `Lấy ảnh của ${ds.length} tin` : 'Không có ảnh mới cần đọc'}`);
         return ds.length;
@@ -536,9 +621,199 @@ export async function docAnhMyDocumentsBoLo() {
     return layAnhMyDocuments(msg, ten, [], cfg, { tuLuc: Date.now() - 24 * 3600000 });
 }
 
-const DUOI_ANH = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/bmp': 'bmp' };
+const DUOI_ANH = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp' };
 const MIME_ANH = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', bmp: 'image/bmp' };
 const NGU_CANH_ANH_MS = 30 * 60 * 1000;
+
+function nhoDaLuuAnh(msgId, meta) {
+    anhDaLuu.set(msgId, meta);
+    if (anhDaLuu.size > 500) anhDaLuu.delete(anhDaLuu.values().next().value);
+}
+
+/**
+ * Chụp & lưu ảnh trong khung chat NGAY LẬP TỨC (0ms, thử lại tối đa +150ms/+450ms nếu blob chưa kịp nạp)
+ * để giữ lại ảnh trước khi người gửi thu hồi. Độc lập với autoSchedule.enabled / ocrInlineImages / isSelf.
+ */
+export function luuAnhNhanh(msg, { maKho = null, recordId = null, skipRetry = false, scrollIfNeeded = false, waitLoadMs = 0 } = {}) {
+    if (!trang || trang.isClosed() || !msg?.msgId || msg.kind !== 'chat' || !(Number(msg.soAnh) > 0) || msg.isTest) {
+        return Promise.resolve(null);
+    }
+    const khoa = String(msg.groupName || msg.sender || '').trim();
+    if (!khoa || biCamDoc(khoa)) return Promise.resolve(null);
+
+    const truoc = anhDangLuu.get(msg.msgId);
+    if (truoc) {
+        return truoc.then(saved => {
+            if (!saved?.items?.length) return saved;
+            const resolvedMa = maKho || saved.maKho;
+            if (resolvedMa && !saved.maKho && saved.fileIds?.length) {
+                try {
+                    const t = ganAnhChoTin(resolvedMa, saved.fileIds);
+                    saved.maKho = resolvedMa;
+                    if (t?.anh?.length) saved.anhMeta = t.anh;
+                } catch { /* bỏ */ }
+            }
+            if (recordId && saved.anhMeta?.length) {
+                suaAnhTin(recordId, { anh: saved.anhMeta, maKho: resolvedMa, soAnh: saved.anhMeta.length });
+            }
+            return saved;
+        });
+    }
+
+    const daCo = anhDaLuu.get(msg.msgId);
+    if (daCo) {
+        if (maKho && !daCo.maKho && daCo.fileIds?.length) {
+            try {
+                const t = ganAnhChoTin(maKho, daCo.fileIds);
+                daCo.maKho = maKho;
+                if (t?.anh?.length) daCo.anhMeta = t.anh;
+            } catch { /* bỏ */ }
+        }
+        if (recordId && daCo.anhMeta?.length) {
+            suaAnhTin(recordId, { anh: daCo.anhMeta, maKho: maKho || daCo.maKho, soAnh: daCo.anhMeta.length });
+        }
+        return Promise.resolve(daCo);
+    }
+
+    const job = (async () => {
+        const toiDa = Math.max(1, Math.min(4, Number(msg.soAnh) || 4));
+        let anh = [];
+        const delays = skipRetry ? [0] : [0, 150, 450];
+        for (let k = 0; k < delays.length; k++) {
+            const delay = delays[k];
+            if (delay > 0) await new Promise(r => setTimeout(r, delay));
+            if (!trang || trang.isClosed()) break;
+            anh = await layAnhTrongTin(msg.msgId, toiDa, { minBytes: 300, scrollIfNeeded, waitLoadMs: k === 0 ? waitLoadMs : 0 }).catch(() => []);
+            if (anh.length) break;
+            const conKhung = await trang.evaluate((id) => !!document.getElementById(id), msg.msgId).catch(() => false);
+            if (!conKhung) break;
+        }
+        if (!anh.length) return { fileIds: [], items: [], anhMeta: [], maKho, khoa, capturedAt: Date.now(), upgraded: false };
+
+        const thuMuc = path.join(FILES_DIR, homNay());
+        fs.mkdirSync(thuMuc, { recursive: true });
+        const nguoi = msg.isSelf ? 'Tôi' : (msg.nguoiGui || msg.sender || '');
+        const luc = Number(msg.guiLuc) || Date.now();
+        const tsTen = Date.now();
+        const items = [];
+        const fileIds = [];
+        for (const [i, a] of anh.entries()) {
+            const ext = DUOI_ANH[a.mime] || 'png';
+            const buf = Buffer.from(a.b64, 'base64');
+            if (!buf.length) continue;
+            const duong = path.join(thuMuc, `${tsTen}_anh_${safeName(msg.msgId)}_${i + 1}.${ext}`);
+            fs.writeFileSync(duong, buf);
+            const ten = `${msg.kenhCuaToi ? `Ảnh gửi vào ${khoa}` : (msg.isSelf ? `Ảnh Tôi gửi (${khoa})` : `Ảnh từ ${nguoi}`)}${anh.length > 1 ? ` (${i + 1})` : ''}.${ext}`;
+            const fileId = ghiNhanFile({
+                duong, nguon: 'anh_zalo', doanChat: khoa, nguoiGui: nguoi, luc,
+                baoKhiXong: !!msg.kenhCuaToi, ten
+            });
+            if (fileId) fileIds.push(fileId);
+            items.push({ fileId, duong, ten, duoi: ext, mime: a.mime, kichThuoc: buf.length, b64: a.b64 });
+        }
+
+        let targetMaKho = maKho;
+        if (!targetMaKho && fileIds.length) {
+            try {
+                targetMaKho = timTinAnhChuaGan({ doanChat: khoa, nguoiGui: nguoi, luc, msgId: msg.msgId })
+                    || timTinTuongTu({ doanChat: khoa, noiDung: msg.content, luc, msgId: msg.msgId });
+            } catch { targetMaKho = null; }
+        }
+        let tinSau = null;
+        if (targetMaKho && fileIds.length) {
+            try { tinSau = ganAnhChoTin(targetMaKho, fileIds); } catch { /* kho lỗi */ }
+        }
+        const anhMeta = tinSau?.anh?.length
+            ? tinSau.anh
+            : items.filter(x => x.fileId).map(x => ({
+                ma: x.fileId, ten: x.ten, duoi: x.duoi, kichThuoc: x.kichThuoc, url: `/api/files/${x.fileId}/anh`, tomTat: ''
+            }));
+
+        if (anhMeta.length) {
+            if (recordId) suaAnhTin(recordId, { anh: anhMeta, maKho: targetMaKho, soAnh: anhMeta.length });
+            else suaAnhTinTheoKho({ maKho: targetMaKho, doanChat: khoa, luc, anh: anhMeta, soAnh: anhMeta.length });
+        }
+
+        const kq = { fileIds, items, anhMeta, maKho: targetMaKho, recordId, khoa, capturedAt: Date.now(), upgraded: false };
+        nhoDaLuuAnh(msg.msgId, kq);
+        return kq;
+    })().finally(() => {
+        anhDangLuu.delete(msg.msgId);
+    });
+
+    anhDangLuu.set(msg.msgId, job);
+    return job;
+}
+
+/** Nếu tin chưa bị thu hồi sau 2.5s và DOM có ảnh nét hơn (>15% dung lượng), ghi đè lại file cũ giữ nguyên fileId. */
+export async function nangCapAnh(msg, saved, { recordId = null, skipWait = false } = {}) {
+    if (!saved || saved.upgraded || !msg?.msgId || !trang || trang.isClosed()) return saved;
+    saved.upgraded = true;
+    const daQua = Date.now() - (saved.capturedAt || Date.now());
+    const canCho = skipWait ? 0 : Math.max(0, 2500 - daQua);
+    if (canCho > 0) await new Promise(r => setTimeout(r, canCho));
+    if (!trang || trang.isClosed()) return saved;
+
+    const toiDa = Math.max(1, Math.min(4, Number(msg.soAnh) || 4));
+    const hi = await layAnhTrongTin(msg.msgId, toiDa, { minBytes: 300 }).catch(() => []);
+    if (!hi.length) return saved;   // đã bị thu hồi hoặc rời khung chat — giữ nguyên bản đã lưu
+
+    const khoa = saved.khoa || String(msg.groupName || msg.sender || '').trim();
+    const nguoi = msg.isSelf ? 'Tôi' : (msg.nguoiGui || msg.sender || '');
+    const luc = Number(msg.guiLuc) || Date.now();
+    let doi = false;
+
+    for (const [i, a] of hi.entries()) {
+        const hiBuf = Buffer.from(a.b64, 'base64');
+        if (!hiBuf.length) continue;
+        const cu = saved.items[i];
+        if (cu) {
+            if (hiBuf.length <= cu.kichThuoc * 1.15) continue;
+            fs.writeFileSync(cu.duong, hiBuf);
+            const fileId = ghiNhanFile({
+                duong: cu.duong, nguon: 'anh_zalo', doanChat: khoa, nguoiGui: nguoi, luc,
+                baoKhiXong: !!msg.kenhCuaToi, ten: cu.ten
+            });
+            cu.kichThuoc = hiBuf.length;
+            cu.b64 = a.b64;
+            cu.mime = a.mime || cu.mime;
+            if (fileId && !saved.fileIds.includes(fileId)) saved.fileIds.push(fileId);
+            doi = true;
+        } else {
+            const ext = DUOI_ANH[a.mime] || 'png';
+            const thuMuc = path.join(FILES_DIR, homNay());
+            fs.mkdirSync(thuMuc, { recursive: true });
+            const duong = path.join(thuMuc, `${Date.now()}_anh_${safeName(msg.msgId)}_${i + 1}.${ext}`);
+            fs.writeFileSync(duong, hiBuf);
+            const ten = `${msg.kenhCuaToi ? `Ảnh gửi vào ${khoa}` : (msg.isSelf ? `Ảnh Tôi gửi (${khoa})` : `Ảnh từ ${nguoi}`)}${hi.length > 1 ? ` (${i + 1})` : ''}.${ext}`;
+            const fileId = ghiNhanFile({
+                duong, nguon: 'anh_zalo', doanChat: khoa, nguoiGui: nguoi, luc,
+                baoKhiXong: !!msg.kenhCuaToi, ten
+            });
+            if (fileId) saved.fileIds.push(fileId);
+            saved.items.push({ fileId, duong, ten, duoi: ext, mime: a.mime, kichThuoc: hiBuf.length, b64: a.b64 });
+            doi = true;
+        }
+    }
+
+    if (doi) {
+        let tinSau = null;
+        if (saved.maKho && saved.fileIds.length) {
+            try { tinSau = ganAnhChoTin(saved.maKho, saved.fileIds); } catch { /* bỏ */ }
+        }
+        saved.anhMeta = tinSau?.anh?.length
+            ? tinSau.anh
+            : saved.items.filter(x => x.fileId).map(x => ({
+                ma: x.fileId, ten: x.ten, duoi: x.duoi, kichThuoc: x.kichThuoc, url: `/api/files/${x.fileId}/anh`, tomTat: ''
+            }));
+        const rec = recordId || saved.recordId;
+        if (saved.anhMeta.length) {
+            if (rec) suaAnhTin(rec, { anh: saved.anhMeta, maKho: saved.maKho, soAnh: saved.anhMeta.length });
+            else suaAnhTinTheoKho({ maKho: saved.maKho, doanChat: khoa, luc, anh: saved.anhMeta, soAnh: saved.anhMeta.length });
+        }
+    }
+    return saved;
+}
 
 // Tin nhắn quanh ảnh (30 phút) có nhắc ngày giờ / họp / thi / lịch... không
 function coDauHieuLich(job) {
@@ -548,47 +823,43 @@ function coDauHieuLich(job) {
     return k.ngayRo || k.ngayMo || k.gio || k.han || k.tuLich;
 }
 
-// Ảnh trong tin → OCR cục bộ → có ngày giờ thì xếp vào hàng chờ như một file (gom tin phía sau rồi hỏi GLM)
+// Ảnh trong tin → đảm bảo đã lưu ảnh vào Kho file trước, sau đó mới xét lọc meme / OCR cục bộ / lên lịch
 async function xuLyAnh(msg, khoa, truoc, cfg) {
     if (!msg.msgId || daThayAnh.has(msg.msgId)) return;
     daThayAnh.add(msg.msgId);
     if (daThayAnh.size > 500) daThayAnh.delete(daThayAnh.values().next().value);
 
-    // Bỏ qua ảnh kèm tin trêu chọc / meme / không quan trọng (tiết kiệm token)
+    const saved = await luuAnhNhanh(msg, { maKho: msg.maKho || null, recordId: msg.recordId || null, skipRetry: !!msg._skipWait });
+    if (saved) await nangCapAnh(msg, saved, { recordId: msg.recordId || null, skipWait: !!msg._skipWait });
+
+    if (!cfg.ocrInlineImages) return;
+
+    // Bỏ qua OCR / GLM đối với ảnh kèm tin trêu chọc / meme / không quan trọng (ảnh vẫn được giữ để Chủ nhân xem)
     const xetKem = phanTichFileDua({ textKem: msg.content });
     if (xetKem.laRac) {
-        logger.info(`[Lịch] Bỏ qua ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} — ${xetKem.lyDo}`);
+        logger.info(`[Lịch] Bỏ qua OCR ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} — ${xetKem.lyDo}`);
         return;
     }
 
     const now = Date.now();
     while (luotAnh.length && now - luotAnh[0] > 3600000) luotAnh.shift();
     if (luotAnh.length >= cfg.maxImagesPerHour) {
-        logger.warn(`[Lịch] Đã OCR ${luotAnh.length} lượt ảnh trong 1 giờ — tạm bỏ qua ảnh từ ${msg.nguoiGui || msg.sender}`);
+        logger.warn(`[Lịch] Đã OCR ${luotAnh.length} lượt ảnh trong 1 giờ — tạm bỏ qua OCR ảnh từ ${msg.nguoiGui || msg.sender}`);
         return;
     }
     luotAnh.push(now);
 
-    await new Promise(r => setTimeout(r, 2500));                      // chờ ảnh thật thay ảnh mờ xem trước
-    const anh = await layAnhTrongTin(msg.msgId);
-    if (!anh.length) {
+    const items = saved?.items || [];
+    if (!items.length) {
         logger.info(`[Lịch] Không lấy được ảnh trong tin của ${msg.nguoiGui || msg.sender}`);
         return;
     }
-    const thuMuc = path.join(FILES_DIR, homNay());
-    fs.mkdirSync(thuMuc, { recursive: true });
+    const anh = items.map(x => ({ b64: x.b64, mime: x.mime }));
     const chu = [];
     let loiOcr = 0;
-    for (const [i, a] of anh.entries()) {
-        const duong = path.join(thuMuc, `${Date.now()}_anh_${safeName(msg.msgId)}_${i + 1}.${DUOI_ANH[a.mime] || 'png'}`);
-        fs.writeFileSync(duong, Buffer.from(a.b64, 'base64'));
-        const nguoi = msg.nguoiGui || msg.sender;
-        ghiNhanFile({
-            duong, nguon: 'anh_zalo', doanChat: khoa, nguoiGui: nguoi, baoKhiXong: !!msg.kenhCuaToi,
-            ten: `${msg.kenhCuaToi ? `Ảnh gửi vào ${khoa}` : `Ảnh từ ${nguoi}`}${anh.length > 1 ? ` (${i + 1})` : ''}.${DUOI_ANH[a.mime] || 'png'}`
-        });
+    for (const item of items) {
         try {
-            const doc = await docFile(duong, { maxMB: cfg.maxFileMB, ocrLang: cfg.ocrLang });
+            const doc = await docFile(item.duong, { maxMB: cfg.maxFileMB, ocrLang: cfg.ocrLang });
             if (doc.ok && doc.text.trim()) chu.push(doc.text.trim());
         } catch (e) {
             loiOcr++;
@@ -656,10 +927,10 @@ export function ghiNhanTin(msg) {
     } else if (msg.soAnh && msg.kind === 'chat') {
         if (cfg.ocrInlineImages) xuLyAnh(msg, khoa, truoc, cfg).catch(e => logger.error('[Lịch] Lỗi đọc ảnh', e.message));
     } else if (msg.kenhCuaToi && msg.kind === 'conv' && LA_ANH.test(noiDung)) {
-        if (cfg.ocrInlineImages) layAnhMyDocuments(msg, khoa, truoc, cfg);
+        layAnhMyDocuments(msg, khoa, truoc, cfg);
     } else {
-        // Ảnh ở đoạn chat khác đang đóng (thanh bên chỉ ghi "Hình ảnh") → tự mở đoạn chat đó để đọc, nếu được phép
-        if (msg.kind === 'conv' && cfg.ocrInlineImages && LA_ANH.test(noiDung)) henTuMoChat(msg, khoa, truoc, cfg);
+        // Ảnh ở đoạn chat khác đang đóng (thanh bên chỉ ghi "Hình ảnh") → tự mở đoạn chat đó để đọc, nếu được phép (andaxem.tuMoChat)
+        if (msg.kind === 'conv' && LA_ANH.test(noiDung)) henTuMoChat(msg, khoa, truoc, cfg);
         if (cfg.scheduleFromText) theoDoiHoiThoai(khoa, msg, ban, cfg);
     }
 
@@ -910,8 +1181,12 @@ export async function xuLyFile(job, cfg, opts = {}) {
         const dg = await danhGiaFile({ ...ctx, trich });
         logger.info(`[Lịch] GLM xét "${ten}": ${dg.doc_file ? 'NÊN đọc file' : 'không cần đọc file'}${dg.co_lich_trong_tin ? ', tin nhắn có lịch' : ''} — ${dg.ly_do}`);
         if (dg.doc_file && !coChu && !duong && !opts.chiXem) {
-            giuChoFile(job);
-            baoCanFile(job, dg.ly_do);
+            if (dangCachLy(ten)) {
+                logger.info(`[Lịch] "${ten}" đang nằm trong khu cách ly — bot không đọc; cần thì xác nhận ở trang Kho file rồi đọc lại`);
+            } else {
+                giuChoFile(job);
+                baoCanFile(job, dg.ly_do);
+            }
         }
         docCaFile = dg.doc_file && coChu;
         if (!docCaFile && !dg.co_lich_trong_tin) return { lyDo: dg.ly_do, danhGia: dg };
@@ -1221,6 +1496,7 @@ export function khoiDongLichTuDong() {
     daKhoiDong = true;
     fs.mkdirSync(DROP_DIR, { recursive: true });
     fs.mkdirSync(FILES_DIR, { recursive: true });
+    try { khoiDongCachLy(); } catch (e) { logger.warn(`[Cách ly] Chưa quét tiếp được file cũ: ${e.message}`); }
     setInterval(() => { try { chayViecDenHan(cauHinhLich()); } catch (e) { logger.error('[Lịch] Lỗi vòng việc chờ', e.message); } }, JOB_TICK_MS);
     setInterval(() => { try { quetHopFile(cauHinhLich()); } catch (e) { logger.error('[Lịch] Lỗi quét hop_file', e.message); } }, DROP_TICK_MS);
     dangKyXaHangDoi('lich', () => { chayViecDenHan(cauHinhLich()); quetHopFile(cauHinhLich()); });
@@ -1253,16 +1529,55 @@ export async function lanChamCuoi() {
     return Number(await trang.evaluate(() => window.__zbLanChamCuoi || 0).catch(() => 0));
 }
 
-/** Đọc ảnh của các tin trong khung chat đang mở gửi trong [tuLuc, denLuc] (mới nhất trước, tối đa `toiDa` tin) */
-export async function docAnhChatDangMo(khoa, { tuLuc, denLuc = Infinity, toiDa = 4, laNhom = false } = {}) {
+/**
+ * Đọc ảnh của các tin trong khung chat đang mở gửi trong [tuLuc, denLuc] (mới nhất trước, tối đa `toiDa` tin).
+ * Luôn chụp & lưu ảnh vào Kho file + gắn vào `tin` (kể cả khi tắt OCR/lên lịch), cuộn từng tin vào vùng nhìn nếu bị ẩn.
+ */
+export async function docAnhChatDangMo(khoa, { tuLuc, denLuc = Infinity, toiDa = 4, laNhom = false, tinAnh = [], gomCuaToi = false, skipWait = true } = {}) {
     const cfg = cauHinhLich();
-    if (!cfg.enabled || !cfg.ocrInlineImages || !trang || trang.isClosed()) return 0;
-    const ds = (await anhMoiTrongChat(tuLuc)).filter(t => !t.cuaToi && t.ts <= denLuc).slice(-toiDa);
-    const msg = { sender: khoa, groupName: khoa, isGroup: laNhom };
-    for (const t of ds) {
-        await xuLyAnh({ ...msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, nguoiGui: t.nguoi || (laNhom ? '' : khoa), content: '[Hình ảnh]' }, khoa, [], cfg);
+    if (!trang || trang.isClosed()) return 0;
+    const domDs = await anhMoiTrongChat(tuLuc);
+    const byId = new Map();
+    for (const t of domDs) byId.set(t.id, t);
+    for (const t of Array.isArray(tinAnh) ? tinAnh : []) {
+        if (!t?.msgId) continue;
+        const cur = byId.get(t.msgId);
+        if (cur) {
+            if (!cur.maTin && t.maTin) cur.maTin = t.maTin;
+            if (!cur.nguoi && t.nguoiGui) cur.nguoi = t.nguoiGui;
+            continue;
+        }
+        byId.set(t.msgId, {
+            id: t.msgId,
+            maTin: t.maTin || null,
+            ts: Number(t.guiLuc) || 0,
+            soAnh: Number(t.soAnh) || 1,
+            nguoi: t.nguoiGui || '',
+            cuaToi: !!t.isSelf
+        });
     }
-    return ds.length;
+    const daLuu = tenFileDaLuu();
+    const han = Number.isFinite(Number(toiDa)) && Number(toiDa) > 0 ? Number(toiDa) : Infinity;
+    const ung = [...byId.values()]
+        .filter(t => (gomCuaToi || !t.cuaToi) && t.ts >= tuLuc && t.ts <= denLuc)
+        .filter(t => !daLuu.some(f => f.includes(`_anh_${safeName(t.id)}_`)));
+    const ds = Number.isFinite(han) ? ung.slice(-han) : ung;
+
+    let soDaLuu = 0;
+    const baseMsg = { sender: khoa, groupName: khoa, isGroup: laNhom };
+    for (const t of ds) {
+        const msg = {
+            ...baseMsg, kind: 'chat', msgId: t.id, soAnh: t.soAnh || 1, guiLuc: t.ts,
+            isSelf: !!t.cuaToi, nguoiGui: t.cuaToi ? 'Tôi' : (t.nguoi || (laNhom ? '' : khoa)),
+            content: '[Hình ảnh]', _skipWait: skipWait
+        };
+        const saved = await luuAnhNhanh(msg, { maKho: t.maTin || null, skipRetry: true, scrollIfNeeded: true, waitLoadMs: 1200 }).catch(() => null);
+        if (saved?.fileIds?.length) soDaLuu++;
+        if (cfg.enabled && cfg.ocrInlineImages && !t.cuaToi) {
+            await xuLyAnh(msg, khoa, [], cfg).catch(e => logger.warn(`[Lịch] Lỗi OCR ảnh đọc bù ở "${khoa}": ${e.message}`));
+        }
+    }
+    return soDaLuu;
 }
 
 /** Tải file (thẻ file đang hiện trong khung chat đang mở) + ghi nguồn để lịch tự động xét như file vừa gửi */
@@ -1280,7 +1595,7 @@ export async function taiFileChatDangMo(khoa, theFile, { nguoiGui = '', laNhom =
 }
 
 export const _noiBo = {
-    taiTuDong, layAnhTrongTin, apDungKetQua, chayViecDenHan: () => chayViecDenHan(cauHinhLich()),
+    taiTuDong, layAnhTrongTin, luuAnhNhanh, nangCapAnh, apDungKetQua, chayViecDenHan: () => chayViecDenHan(cauHinhLich()),
     moChatTheoTen, anhMoiTrongChat, tieuDeDangMo,
     // Chờ các việc tự mở chat đang hẹn / đang chạy xong (test)
     async choTuMoXong() {

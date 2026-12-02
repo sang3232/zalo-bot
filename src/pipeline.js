@@ -4,7 +4,7 @@ import { analyzeMessage, getApiKey } from './ai.js';
 import { raiseAlert } from './alerter.js';
 import { createTask, listTasks, updateTask } from './tasks.js';
 import { addMessage, annotateMessage, khoaDoanChat, tinTrongDoanChat } from './history.js';
-import { ghiNhanTin } from './autoplan.js';
+import { ghiNhanTin, luuAnhNhanh, nangCapAnh } from './autoplan.js';
 import { luuTin, danhDauDanhGia, layTin } from './kho.js';
 import { biCamDoc, chuanTenChat, demBoQua } from './camdoc.js';
 import { logger } from './logger.js';
@@ -162,8 +162,22 @@ export async function handleMessage(msg) {
     }
     const record = addMessage(msg);
     const maKho = luuKho(msg, record);
+    if (maKho) record.maKho = maKho;
     if (maKho && record.traLoi) {
         try { record.traLoi.ma = layTin(maKho)?.traLoi?.ma ?? null; } catch { /* kho lỗi: chỉ thiếu liên kết */ }
+    }
+    // Chụp ảnh trong khung chat NGAY ở 0ms (trước AI / thu hồi / autoSchedule) rồi nâng cấp nét ở 2.5s nếu chưa bị thu hồi
+    if (!msg.isTest && msg.kind === 'chat' && Number(msg.soAnh) > 0 && msg.msgId) {
+        luuAnhNhanh(msg, { maKho, recordId: record.id })
+            .then((saved) => {
+                if (saved && !(config.autoSchedule?.enabled && config.autoSchedule?.ocrInlineImages)) {
+                    const timer = setTimeout(() => {
+                        nangCapAnh(msg, saved, { recordId: record.id }).catch(() => {});
+                    }, 2500);
+                    timer.unref?.();
+                }
+            })
+            .catch(e => logger.warn(`[Ảnh] Lỗi chụp ảnh tức thì: ${e.message}`));
     }
     // Dòng xem trước bị Zalo cắt "…" → bot mở chat lấy bản đủ (src/docdu.js) rồi mới xét. Tin trùng từ khoá khẩn thì
     // không chờ (báo ngay bằng bản bị cắt); kho vẫn được sửa khi có bản đủ.

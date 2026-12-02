@@ -83,8 +83,13 @@ class LocalOcrContext:
             self._rec_loaded = True
 
 
+# Ảnh từ Zalo có thể do người lạ gửi: chỉ cho các bộ giải mã ảnh phổ biến (được kiểm kỹ nhất). Không giới hạn thì Pillow tự
+# đoán theo ruột file và có thể đưa một file đuôi .jpg vào bộ giải mã định dạng hiếm (PSD, ICNS, FLI…) — chỗ hay có lỗi.
+DINH_DANG_ANH = ["JPEG", "PNG", "WEBP", "BMP", "GIF"]   # ảnh MPO (máy ảnh) đi qua bộ mở JPEG
+
+
 def _load_image_bgr(img_path: str) -> np.ndarray:
-    with Image.open(img_path) as im:
+    with Image.open(img_path, formats=DINH_DANG_ANH) as im:
         im = ImageOps.exif_transpose(im)
         rgb = np.array(im.convert("RGB"))
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)

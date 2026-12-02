@@ -263,7 +263,12 @@ const LUOC_DO = [
         cap_nhat_luc INTEGER NOT NULL
     );
     CREATE INDEX manh_moi_tt ON manh_moi(trang_thai, cap_nhat_luc);
-    CREATE INDEX manh_moi_khoa ON manh_moi(khoa_trung);`
+    CREATE INDEX manh_moi_khoa ON manh_moi(khoa_trung);`,
+    // v12: gắn danh sách id ảnh trong bảng file (anh_ids JSON array) vào tin nhắn
+    `ALTER TABLE tin ADD COLUMN anh_ids TEXT;`,
+    // v13: cột ưu tiên xử lý cho file trong Kho file (2 = ghim tay, 0 = theo quy tắc, -1 = đọc sau)
+    `ALTER TABLE file ADD COLUMN uu_tien INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX file_uu_tien ON file(trang_thai, uu_tien DESC, nhan_luc DESC);`
 ];
 
 let db = null;
@@ -414,7 +419,8 @@ export function ganTraLoi(id, traLoi) {
 
 /** Các tin trả lời tin `id`, cũ trước */
 export function cacTinTraLoi(id, gioiHan = 20) {
-    return moKho().prepare('SELECT * FROM tin WHERE tra_loi_ma = ? ORDER BY luc, id LIMIT ?').all(Number(id), Math.min(Number(gioiHan) || 20, 100)).map(doiTin);
+    const rows = moKho().prepare('SELECT * FROM tin WHERE tra_loi_ma = ? ORDER BY luc, id LIMIT ?').all(Number(id), Math.min(Number(gioiHan) || 20, 100));
+    return ghepAnhChoTin(rows);
 }
 
 /** Ghi kết quả xét khẩn của pipeline vào tin */
@@ -443,9 +449,180 @@ const doiTin = (r) => ({
 });
 const docJson = (s) => { try { const o = JSON.parse(s); return o && typeof o === 'object' ? o : {}; } catch { return {}; } };
 
+const DUOI_ANH_TIN = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
+const RE_ANH_NOI_DUNG = /^\[?(?:hinh anh|image)\]?$/i;
+const docMangId = (s) => {
+    if (!s) return [];
+    try {
+        const a = JSON.parse(s);
+        return Array.isArray(a) ? [...new Set(a.map(Number).filter(n => Number.isInteger(n) && n > 0))] : [];
+    } catch { return []; }
+};
+const safeMaZalo = (ma) => String(ma || '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
+const doiAnhMeta = (f) => ({
+    ma: Number(f.id),
+    ten: f.ten,
+    duoi: String(f.duoi || '').toLowerCase(),
+    kichThuoc: Number(f.kich_thuoc) || 0,
+    url: `/api/files/${f.id}/anh`,
+    tomTat: f.tom_tat || ''
+});
+
+function ghepAnhChoTin(rows) {
+    if (!Array.isArray(rows) || !rows.length) return [];
+    const parsedIds = rows.map(r => docMangId(r.anh_ids));
+    const explicitIdSet = new Set();
+    const fallbackChats = new Set();
+    const laTinCoAnh = (r) => Number(r.so_anh) > 0 || RE_ANH_NOI_DUNG.test(khongDau(String(r.noi_dung || '')).trim());
+
+    rows.forEach((r, i) => {
+        for (const id of parsedIds[i]) explicitIdSet.add(id);
+        if (!parsedIds[i].length && r.khoa_chat && laTinCoAnh(r)) fallbackChats.add(r.khoa_chat);
+    });
+    if (!explicitIdSet.size && !fallbackChats.size) return rows.map(doiTin);
+
+    const d = moKho();
+    const byId = new Map();
+    if (explicitIdSet.size) {
+        const ids = [...explicitIdSet];
+        const ph = ids.map(() => '?').join(', ');
+        for (const f of d.prepare(`SELECT id, ten, duoi, kich_thuoc, tom_tat, khoa_chat, duong, nguoi_gui, nhan_luc FROM file WHERE id IN (${ph})`).all(...ids)) {
+            if (DUOI_ANH_TIN.has(String(f.duoi || '').toLowerCase())) byId.set(Number(f.id), f);
+        }
+    }
+
+    const claimedIds = new Set(explicitIdSet);
+    const candByChat = new Map();
+    if (fallbackChats.size) {
+        const chats = [...fallbackChats];
+        const ph = chats.map(() => '?').join(', ');
+        for (const row of d.prepare(`SELECT anh_ids FROM tin WHERE khoa_chat IN (${ph}) AND anh_ids IS NOT NULL AND anh_ids != '[]'`).all(...chats)) {
+            for (const id of docMangId(row.anh_ids)) claimedIds.add(id);
+        }
+        for (const f of d.prepare(`SELECT id, ten, duoi, kich_thuoc, tom_tat, khoa_chat, duong, nguoi_gui, nhan_luc FROM file
+            WHERE khoa_chat IN (${ph}) AND nguon = 'anh_zalo' AND LOWER(duoi) IN ('png','jpg','jpeg','webp','gif','bmp')
+            ORDER BY nhan_luc ASC, id ASC`).all(...chats)) {
+            if (!candByChat.has(f.khoa_chat)) candByChat.set(f.khoa_chat, []);
+            candByChat.get(f.khoa_chat).push(f);
+        }
+    }
+
+    return rows.map((r, i) => {
+        const tin = doiTin(r);
+        let anhFiles = [];
+        if (parsedIds[i].length) {
+            anhFiles = parsedIds[i].map(id => byId.get(id)).filter(Boolean);
+        } else if (r.khoa_chat && laTinCoAnh(r)) {
+            const cands = candByChat.get(r.khoa_chat) || [];
+            if (r.ma_zalo) {
+                const marker = `_anh_${safeMaZalo(r.ma_zalo)}_`;
+                const exact = cands.filter(f => typeof f.duong === 'string' && f.duong.includes(marker));
+                for (const f of exact) claimedIds.add(Number(f.id));
+                anhFiles = exact;
+            }
+            if (!anhFiles.length && !r.ma_zalo) {
+                const moc = Number(r.gui_luc) || Number(r.luc) || 0;
+                const ung = cands.filter(f => !claimedIds.has(Number(f.id))
+                    && Math.abs((Number(f.nhan_luc) || 0) - moc) <= 180000
+                    && (!r.nguoi_gui || !f.nguoi_gui || khopNguoiGui(r.khoa_nguoi || r.nguoi_gui, f.nguoi_gui)));
+                if (ung.length) {
+                    ung.sort((a, b) => Math.abs((Number(a.nhan_luc) || 0) - moc) - Math.abs((Number(b.nhan_luc) || 0) - moc));
+                    const dau = ung[0];
+                    const toiDa = Math.max(1, Math.min(4, Number(r.so_anh) || 4));
+                    const nhom = ung
+                        .filter(f => Math.abs((Number(f.nhan_luc) || 0) - (Number(dau.nhan_luc) || 0)) <= 4000)
+                        .sort((a, b) => Number(a.id) - Number(b.id))
+                        .slice(0, toiDa);
+                    for (const f of nhom) claimedIds.add(Number(f.id));
+                    anhFiles = nhom;
+                }
+            }
+        }
+        return anhFiles.length ? { ...tin, anh: anhFiles.map(doiAnhMeta) } : tin;
+    });
+}
+
+/** Gắn danh sách mã file ảnh (`anh_ids`) vào tin `maKho` và cập nhật `so_anh`. */
+export function ganAnhChoTin(maKho, fileIds = []) {
+    const id = Number(maKho);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const ds = [...new Set((Array.isArray(fileIds) ? fileIds : [fileIds]).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+    if (!ds.length) return layTin(id);
+    const d = moKho();
+    const r = d.prepare('SELECT id, anh_ids, so_anh FROM tin WHERE id = ?').get(id);
+    if (!r) return null;
+    const hop = [...new Set([...docMangId(r.anh_ids), ...ds])];
+    d.prepare('UPDATE tin SET anh_ids = ?, so_anh = MAX(so_anh, ?) WHERE id = ?').run(JSON.stringify(hop), hop.length, id);
+    return layTin(id);
+}
+
+/** Tìm tin chưa gắn `anh_ids` cùng đoạn chat trong ±`lechMs` (hoặc khớp chính xác `ma_zalo`), dùng khi mở chat đọc bù ảnh. */
+export function timTinAnhChuaGan({ doanChat, nguoiGui = '', luc = Date.now(), msgId = '', lechMs = 180000 } = {}) {
+    const khoaChat = chuanTenChat(doanChat);
+    if (!khoaChat) return null;
+    const d = moKho();
+    if (msgId) {
+        const theoMa = d.prepare('SELECT id FROM tin WHERE khoa_chat = ? AND ma_zalo = ?').get(khoaChat, msgId);
+        if (theoMa) return Number(theoMa.id);
+    }
+    if (!Number.isFinite(Number(luc))) return null;
+    const moc = Number(luc);
+    const rows = d.prepare(`SELECT id, khoa_nguoi FROM tin
+        WHERE khoa_chat = ? AND luc BETWEEN ? AND ?
+          AND (anh_ids IS NULL OR anh_ids = '[]')
+          AND (so_anh > 0 OR LOWER(TRIM(khong_dau)) IN ('hinh anh', '[hinh anh]'))
+        ORDER BY ABS(luc - ?) ASC, id DESC LIMIT 20`).all(khoaChat, moc - lechMs, moc + lechMs, moc);
+    const khop = rows.find(r => !nguoiGui || khopNguoiGui(r.khoa_nguoi, nguoiGui));
+    return khop ? Number(khop.id) : null;
+}
+
+/** Bổ sung trường `anh` (và `maKho`/`thuHoi` nếu khớp) cho danh sách tin lịch sử gửi lên /api/state. */
+export function boSungAnhLichSu(messages = []) {
+    if (!Array.isArray(messages) || !messages.length) return messages;
+    const d = moKho();
+    const canBoSung = (m) => m && (!Array.isArray(m.anh) || !m.anh.length)
+        && (Number(m.soAnh) > 0 || RE_ANH_NOI_DUNG.test(khongDau(String(m.content || '')).trim()));
+    if (!messages.some(canBoSung)) return messages;
+
+    const tinById = new Map();
+    const idsCanDoc = [...new Set(messages.filter(canBoSung).map(m => Number(m.maKho)).filter(n => Number.isInteger(n) && n > 0))];
+    if (idsCanDoc.length) {
+        const ph = idsCanDoc.map(() => '?').join(', ');
+        for (const t of ghepAnhChoTin(d.prepare(`SELECT * FROM tin WHERE id IN (${ph})`).all(...idsCanDoc))) {
+            tinById.set(t.ma, t);
+        }
+    }
+
+    return messages.map((m) => {
+        if (!canBoSung(m)) return m;
+        let t = m.maKho ? tinById.get(Number(m.maKho)) : null;
+        if (!t) {
+            const chat = m.groupName || m.sender || '';
+            const tid = timTinTuongTu({ doanChat: chat, noiDung: m.content, luc: m.guiLuc || m.at, msgId: m.msgId || '' });
+            if (tid) t = layTin(tid);
+        }
+        if (!t) return m;
+        const chinhXac = !!(m.maKho && t.ma === Number(m.maKho)) || !!m.msgId;
+        const anh = Array.isArray(t.anh) && t.anh.length ? t.anh : null;
+        const capMaKho = !m.maKho && t.ma ? t.ma : null;
+        const capThuHoi = chinhXac && t.thuHoiLuc && !m.thuHoi ? t.thuHoiLuc : null;
+        if (!anh && !capMaKho && !capThuHoi) return m;
+        return {
+            ...m,
+            ...(capMaKho ? { maKho: capMaKho } : {}),
+            ...(anh ? { anh } : {}),
+            ...(capThuHoi ? { thuHoi: capThuHoi } : {})
+        };
+    });
+}
+
 // ---------- Tin bị thu hồi / nghi lừa đảo ----------
 
-const chuSoSanh = (s) => khongDau(String(s || '')).replace(/(?:…|\.\.\.)\s*$/, '').replace(/\s+/g, ' ').trim();
+const chuSoSanh = (s) => khongDau(String(s || ''))
+    .replace(/(?:…|\.\.\.)\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\[?(?:hinh anh|image)\]?(?=\s|$)/, 'hinh anh');
 
 /** Khớp tên người gửi chịu trường hợp thanh bên chỉ hiện tên ngắn ("Hùng") còn khung chat lưu tên đầy đủ ("Nguyễn Văn Hùng"), tránh khớp nhầm "An" với "Anh". */
 export function khopNguoiGui(a, b) {
@@ -493,7 +670,8 @@ export function danhDauThuHoi({ doanChat, msgId = '', nguoiGui = '', xemTruoc = 
         if (khop) rows = [khop];
     }
     const sua = d.prepare('UPDATE tin SET thu_hoi_luc = ? WHERE id = ? AND thu_hoi_luc IS NULL');
-    return rows.filter(r => sua.run(luc, r.id).changes).map(r => doiTin({ ...r, thu_hoi_luc: luc }));
+    const daDanhDau = rows.filter(r => sua.run(luc, r.id).changes).map(r => ({ ...r, thu_hoi_luc: luc }));
+    return ghepAnhChoTin(daDanhDau);
 }
 
 // ---------- Tin bị cắt "…" → bản đủ (src/docdu.js, đọc bù) ----------
@@ -535,7 +713,20 @@ export function thayBanDu(id, { noiDung, msgId = null, guiLuc = null } = {}) {
     const ma = typeof msgId === 'string' && msgId ? msgId.slice(0, 100) : r.ma_zalo;
     d.prepare('UPDATE tin SET noi_dung = ?, khong_dau = ?, bi_cat = 0, ma_zalo = ?, gui_luc = COALESCE(gui_luc, ?) WHERE id = ?')
         .run(nd, khongDau(`${nd} ${r.file_ten || ''}`), ma, Number(guiLuc) > 0 ? Number(guiLuc) : null, r.id);
-    return doiTin(d.prepare('SELECT * FROM tin WHERE id = ?').get(r.id));
+    return layTin(r.id);
+}
+
+/** Bổ sung `ma_zalo`, `so_anh`, `gui_luc` còn thiếu cho tin đã lưu từ thanh bên (khi đọc bù mở được khung chat). */
+export function boSungThongTinTin(id, { msgId = null, soAnh = 0, guiLuc = null } = {}) {
+    const d = moKho();
+    const r = d.prepare('SELECT id, ma_zalo, so_anh, gui_luc FROM tin WHERE id = ?').get(Number(id));
+    if (!r) return false;
+    const ma = (!r.ma_zalo && typeof msgId === 'string' && msgId) ? msgId.slice(0, 100) : r.ma_zalo;
+    const sa = Math.max(Number(r.so_anh) || 0, Number(soAnh) || 0);
+    const gl = r.gui_luc || (Number(guiLuc) > 0 ? Number(guiLuc) : null);
+    if (ma === r.ma_zalo && sa === Number(r.so_anh) && gl === r.gui_luc) return false;
+    d.prepare('UPDATE tin SET ma_zalo = ?, so_anh = ?, gui_luc = ? WHERE id = ?').run(ma, sa, gl, r.id);
+    return true;
 }
 
 /** Ghi lý do nghi lừa đảo vào tin (src/luadao.js) */
@@ -566,7 +757,7 @@ export const thoatLike = (s) => s.replace(/[\\%_]/g, '\\$&');
  * Tìm tin. tu / den: mốc thời gian (ms). Thứ tự: 'cu_truoc' (mặc định) hoặc 'moi_truoc'. Hỗ trợ phân trang qua offset.
  * @returns {{ tong: number, tin: object[], doanChatKhop: object[]|null, offset: number, limit: number }}
  */
-export function timTin({ doanChat, nguoiGui, tuKhoa, tu, den, chiKhan = false, chiThuHoi = false, offset = 0, gioiHan = 50, thuTu = 'cu_truoc', boQuaChat = [] } = {}) {
+export function timTin({ doanChat, nguoiGui, tuKhoa, tu, den, chiKhan = false, chiThuHoi = false, chiAnh = false, offset = 0, gioiHan = 50, thuTu = 'cu_truoc', boQuaChat = [] } = {}) {
     const d = moKho();
     const dk = [];
     const ts = [];
@@ -587,6 +778,7 @@ export function timTin({ doanChat, nguoiGui, tuKhoa, tu, den, chiKhan = false, c
     if (Number.isFinite(den)) { dk.push('t.luc <= ?'); ts.push(den); }
     if (chiKhan) dk.push('t.khan = 1');
     if (chiThuHoi) dk.push('t.thu_hoi_luc IS NOT NULL');
+    if (chiAnh) dk.push("(t.so_anh > 0 OR (t.anh_ids IS NOT NULL AND t.anh_ids != '[]') OR LOWER(TRIM(t.khong_dau)) IN ('hinh anh', '[hinh anh]'))");
     if (boQuaChat.length) {
         dk.push(`t.khoa_chat NOT IN (${boQuaChat.map(() => '?').join(', ')})`);
         ts.push(...boQuaChat.map(chuanTenChat));
@@ -598,7 +790,7 @@ export function timTin({ doanChat, nguoiGui, tuKhoa, tu, den, chiKhan = false, c
     const tong = d.prepare(`SELECT COUNT(*) AS n FROM ${nguon} ${where}`).get(...ts).n;
     const huong = thuTu === 'moi_truoc' ? 'DESC' : 'ASC';
     const rows = d.prepare(`SELECT t.* FROM ${nguon} ${where} ORDER BY t.luc ${huong}, t.id ${huong} LIMIT ? OFFSET ?`).all(...ts, gioi, bo);
-    return { tong, tin: rows.map(doiTin), doanChatKhop, offset: bo, limit: gioi };
+    return { tong, tin: ghepAnhChoTin(rows), doanChatKhop, offset: bo, limit: gioi };
 }
 
 /**
@@ -769,10 +961,12 @@ export function timTinLienQuan(chu, { gioiHan = 20, boQuaChat = [] } = {}) {
             if (rankInCluster > 0) item.score /= (1 + rankInCluster * 4.0);
         }
 
-        return scored
-            .sort((a, b) => b.score - a.score)
-            .slice(0, gioiHan)
-            .map(x => doiTin(x.r));
+        return ghepAnhChoTin(
+            scored
+                .sort((a, b) => b.score - a.score)
+                .slice(0, gioiHan)
+                .map(x => x.r)
+        );
     }
 
     // FTS không khớp từ chính xác → fallback tìm gần đúng theo 3-gram ký tự trên 400 tin gần nhất (kèm chuẩn hoá viết tắt)
@@ -780,21 +974,23 @@ export function timTinLienQuan(chu, { gioiHan = 20, boQuaChat = [] } = {}) {
     if (!qNorm || qNorm.length < 3) return [];
     const loaiGan = boQua.length ? `WHERE khoa_chat NOT IN (${boQua.map(() => '?').join(', ')})` : '';
     const gan = d.prepare(`SELECT * FROM tin ${loaiGan} ORDER BY luc DESC LIMIT 400`).all(...boQua);
-    return gan
-        .map(r => {
-            const cNorm = chuanHoaVietTat(chuanHoaVanBan(r.khong_dau));
-            const tri = trigramDice(qNorm, cNorm);
-            return { r, tri, score: tri * recency(r.luc) };
-        })
-        .filter(x => x.tri >= 0.35)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, gioiHan)
-        .map(x => doiTin(x.r));
+    return ghepAnhChoTin(
+        gan
+            .map(r => {
+                const cNorm = chuanHoaVietTat(chuanHoaVanBan(r.khong_dau));
+                const tri = trigramDice(qNorm, cNorm);
+                return { r, tri, score: tri * recency(r.luc) };
+            })
+            .filter(x => x.tri >= 0.35)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, gioiHan)
+            .map(x => x.r)
+    );
 }
 
 export function layTin(id) {
     const r = moKho().prepare('SELECT * FROM tin WHERE id = ?').get(Number(id));
-    return r ? doiTin(r) : null;
+    return r ? ghepAnhChoTin([r])[0] : null;
 }
 
 /** Tin `id` và các tin quanh nó trong cùng đoạn chat */
@@ -806,7 +1002,12 @@ export function quanhTin(id, truoc = 10, sau = 10) {
         .all(goc.khoa_chat, goc.luc, goc.luc, goc.id, Math.min(truoc, 50)).reverse();
     const b = d.prepare('SELECT * FROM tin WHERE khoa_chat = ? AND (luc > ? OR (luc = ? AND id > ?)) ORDER BY luc ASC, id ASC LIMIT ?')
         .all(goc.khoa_chat, goc.luc, goc.luc, goc.id, Math.min(sau, 50));
-    return { goc: doiTin(goc), truoc: a.map(doiTin), sau: b.map(doiTin) };
+    const ghep = ghepAnhChoTin([goc, ...a, ...b]);
+    return {
+        goc: ghep[0],
+        truoc: ghep.slice(1, 1 + a.length),
+        sau: ghep.slice(1 + a.length)
+    };
 }
 
 /** Các đoạn chat trong kho (từ mốc `tu`), đoạn có tin gần nhất trước */

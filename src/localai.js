@@ -5,7 +5,7 @@ import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { loadConfig } from './config.js';
 import { readJson, debouncedWriter } from './store.js';
-import { logger } from './logger.js';
+import { logger, LOG_FILES } from './logger.js';
 import { bus } from './bus.js';
 import { ghiAiUsage } from './aiusage.js';
 
@@ -102,8 +102,11 @@ const state = {
     lastAllowed: null,
     lastPrimaryReason: '',
     draining: false,
-    activeInferCount: 0
+    activeInferCount: 0,
+    tuongTacDen: 0,      // còn "đang dùng tay" (Explorer / trợ lý) tới lúc này: vòng giám sát không tắt Bonsai vì luật của việc nền
+    dungGanNhat: null    // { pid, lyDo, luc } — lần bot TỰ tắt llama-server gần nhất (phân biệt "bị tắt" với "tự sập lúc nạp")
 };
+const GIU_TUONG_TAC_MS = 5 * 60000;
 
 let guardProc = null;
 let guardReady = false;
@@ -417,6 +420,32 @@ export function danhGiaDieuKien(snap, cfg = loadConfig(), st = state, now = Date
     };
 }
 
+// ---------- Lỗi nạp llama-server: tóm tắt dễ đọc (log thô có mã màu ANSI) + ghi đủ vào logs/llama-server-loi.log ----------
+
+const MA_MAU_ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+export const boMaMau = (s) => String(s ?? '').replace(MA_MAU_ANSI, '').replace(/\r/g, '');
+const maThoat = (code) => (Number(code) > 0x7fffffff ? Number(code) - 0x100000000 : code);
+
+/** stderr của llama-server lúc chết khi nạp → { lyDo: câu tiếng Việt, chiTiet: dòng lỗi gốc (đã bỏ mã màu) } */
+export function tomTatLoiLlama(tail, code) {
+    const sach = boMaMau(tail);
+    const dong = sach.split('\n').map(s => s.replace(/^\s*[\d.]+\s+[A-Z]\s+/, '').trim()).filter(Boolean);
+    let lyDo = '';
+    if (/out of memory|cudaMalloc failed|failed to allocate|ErrorOutOfDeviceMemory|not enough memory/i.test(sach)) lyDo = 'không đủ VRAM để nạp model (đóng bớt app dùng GPU, hoặc giảm ctxSize trong Cài đặt)';
+    else if (/unknown model architecture|invalid magic|unknown (?:ggml )?type|unsupported.*(?:type|tensor|quant)|tensor .* has wrong|wrong number of tensors|failed to read/i.test(sach)) lyDo = 'bản llama-server không đọc được file model này (cần bản llama.cpp hỗ trợ kiểu lượng tử của model)';
+    else if (/invalid argument|unknown argument|error while handling argument|unrecognized/i.test(sach)) lyDo = 'llama-server không nhận một tham số dòng lệnh (bản llama.cpp khác với cấu hình bot)';
+    else if (/address already in use|couldn't bind|bind.*failed/i.test(sach)) lyDo = 'cổng của Bonsai đang bị chương trình khác chiếm';
+    const dongLoi = [...dong].reverse().find(d => /\b(?:error|failed|fatal|abort|exception)\b/i.test(d) && !/see https?:\/\//i.test(d));
+    return { lyDo: lyDo || `llama-server dừng khi đang nạp model (mã thoát ${maThoat(code)})`, chiTiet: dongLoi ? dongLoi.slice(0, 180) : '' };
+}
+
+function ghiLoiLlama(code, tail, args) {
+    try {
+        const tep = path.join(path.dirname(LOG_FILES.app), 'llama-server-loi.log');
+        fs.appendFileSync(tep, `===== ${new Date().toISOString()} — mã thoát ${maThoat(code)} =====\nlệnh: llama-server ${args.join(' ')}\n${boMaMau(tail)}\n\n`, 'utf-8');
+    } catch { /* không ghi được log phụ */ }
+}
+
 // ---------- Vòng đời llama-server (Start / Attach Job / Unload / Stop) ----------
 
 function laCongLocalDangChay(port) {
@@ -430,6 +459,7 @@ export async function dungServer(lyDo = 'tạm dừng') {
     state.serverReady = false;
     state.serverPid = null;
     if (!pid) return false;
+    state.dungGanNhat = { pid, lyDo, luc: Date.now() };
     logger.info(`[LocalAI] Tắt llama-server (PID ${pid}) — ${lyDo}`);
     if (serverSpawnerFn?.kill) {
         try { await serverSpawnerFn.kill(pid); } catch {}
@@ -550,7 +580,11 @@ async function ensureServerRunning({ interactive = false, loai = 'chung' } = {})
         while (Date.now() < deadline) {
             if (srv.exitCode !== null) {
                 state.serverPid = null;
-                throw new Error(`llama-server thoát lúc nạp (${srv.exitCode}): ${tailErr.slice(-300)}`);
+                const biTat = state.dungGanNhat?.pid === srv.pid;
+                if (!biTat) ghiLoiLlama(srv.exitCode, tailErr, args);
+                throw new Error(biTat
+                    ? `Bonsai bị tắt giữa lúc nạp: ${state.dungGanNhat.lyDo}`
+                    : (() => { const t = tomTatLoiLlama(tailErr, srv.exitCode); return `Bonsai không nạp được: ${t.lyDo}${t.chiTiet ? ` — “${t.chiTiet}”` : ''} (chi tiết: logs/llama-server-loi.log)`; })());
             }
             try {
                 const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) });
@@ -625,7 +659,7 @@ function buildLocalBody({ messages, tools, toolChoice, responseFormat, maxTokens
  */
 export async function goiLocalChat({
     messages, tools, toolChoice, responseFormat, maxTokens = 8000,
-    stream = false, onChu = null, signal = null, docLuongFn = null,
+    stream = false, onChu = null, onNghi = null, signal = null, docLuongFn = null,
     images = [], tag = 'LocalAI', interactive = false, loai = 'chung'
 }) {
     const cfg = loadConfig();
@@ -641,6 +675,9 @@ export async function goiLocalChat({
     if (hasImgInMsg && (!la.mmprojPath || !fs.existsSync(la.mmprojPath))) {
         throw new LocalAiUnsupportedError('Bonsai local chưa gắn file mmproj để đọc ảnh');
     }
+    // Lệnh bấm tay (Explorer, trợ lý): giữ Bonsai trước luật của việc nền (ngủ đêm) thêm 5 phút sau lần gọi cuối.
+    // Trước 29/11 vòng giám sát 12 giây tắt llama-server ngay giữa lúc nạp cho Explorer → "llama-server thoát lúc nạp (-1)".
+    if (interactive) state.tuongTacDen = Math.max(state.tuongTacDen || 0, Date.now() + GIU_TUONG_TAC_MS);
 
     if (customChatFn) {
         const snap = await probeHeThong(true);
@@ -650,7 +687,7 @@ export async function goiLocalChat({
             state.activeInferCount++;
             state.lastUsedAt = Date.now();
             try {
-                return await customChatFn({ messages, tools, toolChoice, responseFormat, maxTokens, stream, onChu, tag, interactive, loai });
+                return await customChatFn({ messages, tools, toolChoice, responseFormat, maxTokens, stream, onChu, onNghi, tag, interactive, loai });
             } finally {
                 state.activeInferCount = Math.max(0, state.activeInferCount - 1);
                 state.lastUsedAt = Date.now();
@@ -683,7 +720,7 @@ export async function goiLocalChat({
 
             if (stream) {
                 if (typeof docLuongFn !== 'function') throw new Error('Thiếu hàm đọc luồng SSE');
-                const kq = await docLuongFn(res.body, { onChu });
+                const kq = await docLuongFn(res.body, { onChu, onNghi });
                 const u = kq.usage || {};
                 const latencyMs = Date.now() - t0;
                 const usedModel = kq.model || la.model || 'bonsai-2.5-27b';
@@ -717,6 +754,7 @@ export async function goiLocalChat({
         } finally {
             state.activeInferCount = Math.max(0, state.activeInferCount - 1);
             state.lastUsedAt = Date.now();
+            if (interactive) state.tuongTacDen = Date.now() + GIU_TUONG_TAC_MS;
         }
     });
 }
@@ -818,11 +856,15 @@ async function tickGiamSat() {
     }
     const snap = await probeHeThong(true);
     const now = Date.now();
-    const ev = danhGiaDieuKien(snap, cfg, state, now);
+    const ev = danhGiaDieuKien(snap, cfg, state, now);   // điều kiện cho việc NỀN (xả hàng đợi, trạng thái)
 
-    // Nếu đang chạy mà chạm mốc cấm → tắt ngay trả VRAM cho app / game / pin
-    if (state.serverPid && !ev.allowed) {
-        await dungServer(ev.primaryReason);
+    // Nếu đang chạy mà chạm mốc cấm → tắt ngay trả VRAM cho app / game / pin.
+    // Đang có lệnh bấm tay (Explorer / trợ lý) trong 5 phút qua: chỉ tắt khi điều kiện CỨNG chặn (game, pin, nóng, họp...),
+    // không tắt vì luật của việc nền (khung giờ ngủ đêm) — trước đây tắt ngang lúc đang nạp → lỗi mã -1.
+    const dangDungTay = now < (state.tuongTacDen || 0) || (state.startingPromise && state.activeInferCount > 0);
+    const evTat = dangDungTay ? danhGiaDieuKien(snap, cfg, state, now, { interactive: true }) : ev;
+    if (state.serverPid && !evTat.allowed) {
+        await dungServer(evTat.primaryReason);
     }
 
     // Ngủ đông khi nhàn rỗi (chỉ tắt khi đang không xử lý request nào)
@@ -906,6 +948,10 @@ export function trangThaiLocalAi(cfg = loadConfig()) {
     const ev = active
         ? danhGiaDieuKien(state.lastSnap, cfg, state, Date.now())
         : { allowed: false, reasons: [{ code: 'tat', label: la.enabled ? 'Đang dùng OPENROUTER_BASE_URL ngoài' : 'Chưa bật' }], primaryReason: '' };
+    // Lệnh bấm tay (Explorer / trợ lý) được chạy cả trong khung giờ ngủ đêm → màn giám sát cần biết riêng trạng thái này
+    const evTay = active
+        ? danhGiaDieuKien(state.lastSnap, cfg, state, Date.now(), { interactive: true, loai: 'explorer' })
+        : ev;
     return {
         enabled: !!la.enabled,
         active,
@@ -915,6 +961,7 @@ export function trangThaiLocalAi(cfg = loadConfig()) {
         allowed: ev.allowed,
         primaryReason: ev.primaryReason,
         reasons: ev.reasons,
+        choLenhTay: { allowed: !!evTay.allowed, primaryReason: evTay.allowed ? '' : (evTay.primaryReason || evTay.reasons?.[0]?.label || '') },
         queuedMessages: laySoHangDoiBu(),
         draining: state.draining,
         manualPaused: !!la.tamDungThuCong,
@@ -956,6 +1003,8 @@ export const _noiBo = {
         state.lastPrimaryReason = '';
         state.draining = false;
         state.activeInferCount = 0;
+        state.tuongTacDen = 0;
+        state.dungGanNhat = null;
     },
     tickGiamSat
 };

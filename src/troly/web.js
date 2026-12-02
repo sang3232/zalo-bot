@@ -14,7 +14,7 @@ import { listHoSo } from '../hoso.js';
 import { timWebOpenRouter } from '../llm.js';
 import { docFile } from '../docs.js';
 import { logger } from '../logger.js';
-import { phanTichUrl, dauHieuTrang, dauHieuTaiXuong, dauHieuMa, maTrongHtml, loaiONhap, locLenhChoAI, ketLuanLink, moTaDauHieu, gopDauHieu, NHAN_KET_LUAN, LENH_CHO_AI } from './linkdoc.js';
+import { phanTichUrl, dauHieuTrang, dauHieuTaiXuong, dauHieuMa, maTrongHtml, loaiONhap, locLenhChoAI, chuaLenhChoAI, ketLuanLink, moTaDauHieu, gopDauHieu, NHAN_KET_LUAN, LENH_CHO_AI } from './linkdoc.js';
 
 /**
  * Trợ lý tìm / đọc web.
@@ -174,7 +174,15 @@ export function danhGiaRuiRoUrl(urlObj) {
  * Phát hiện tường chống bot / CAPTCHA / giới hạn tần suất / tường đăng nhập để DỪNG RÕ RÀNG (không vượt trái phép).
  * @returns {null | { loai: 'captcha'|'rate_limit'|'login'|'blocked', lyDo: string }}
  */
-export function phatHienChanBot({ status = 0, headers = {}, html = '', text = '', title = '', hasPasswordInput = false, fromSandbox = false } = {}) {
+const MA_CHONG_BOT_RE = /challenges\.cloudflare\.com\/turnstile|class=["'][^"']*cf-turnstile|www\.google\.com\/recaptcha|class=["'][^"']*g-recaptcha|hcaptcha\.com\/1\/api\.js|class=["'][^"']*h-captcha|arkoselabs\.com|datadome\.co|captcha-delivery\.com|ddos-guard|_Incapsula_Resource|sucuri_cloudproxy|px-captcha|_pxCaptcha|kpsdk|awswaf|aws-waf-token|geetest/i;
+const CAU_THU_THACH_RE = /(?:just a moment\.\.\.|checking (?:if the site connection is secure|your browser)|attention required!\s*\|\s*cloudflare|enable javascript and cookies to continue|verify you are human|please verify you are human|confirm you are human|i am not a robot|complete the security check|press (?:&|and) hold|xác minh bạn là (?:người|con người)|xác thực không phải người máy)/i;
+const tenMaChongBot = (s) => [
+    [/turnstile/i, 'Cloudflare Turnstile'], [/hcaptcha|h-captcha/i, 'hCaptcha'], [/recaptcha/i, 'reCAPTCHA'], [/arkoselabs/i, 'Arkose'],
+    [/datadome|captcha-delivery/i, 'DataDome'], [/ddos-guard/i, 'DDoS-Guard'], [/incapsula/i, 'Imperva'], [/sucuri/i, 'Sucuri'],
+    [/px-?captcha/i, 'PerimeterX'], [/kpsdk/i, 'Kasada'], [/aws-?waf/i, 'AWS WAF'], [/geetest/i, 'GeeTest']
+].find(([re]) => re.test(s))?.[1] || 'CAPTCHA';
+
+export function phatHienChanBot({ status = 0, headers = {}, html = '', text = '', title = '', hasPasswordInput = false, fromSandbox = false, coKhungHien = false } = {}) {
     if (status === 429) {
         return { loai: 'rate_limit', lyDo: 'Trang đang giới hạn tần suất (HTTP 429) — bot tạm dừng truy cập để tránh bị khóa IP.', choMs: thoiGianChoLai(headers?.['retry-after']) };
     }
@@ -185,14 +193,20 @@ export function phatHienChanBot({ status = 0, headers = {}, html = '', text = ''
     // Trang THỬ THÁCH chống bot thì gần như không có chữ; trang bài viết có ô reCAPTCHA / Turnstile ở form bình luận
     // vẫn đọc được — chỉ coi là bị chặn khi chữ hiển thị ngắn.
     const itChu = cleanText.length < 2500;
+    // Sandbox thấy được trang thật: chỉ NHẮC tới mã CAPTCHA trong HTML (dịch vụ đăng nhập nạp sẵn script Turnstile, trang có
+    // form liên hệ...) chưa đủ — cần khung CAPTCHA nhìn thấy, hoặc trang gần như trống (khung nằm trong shadow DOM đóng).
+    // 29/11: openrouter.ai/pricing (vừa chuyển trang, chữ chưa tải hết) bị báo nhầm "gặp CAPTCHA" vì vậy.
+    const ngoThuThach = !fromSandbox || coKhungHien || cleanText.length < 300;
 
-    const hasChallengeMarker = cfMitigated === 'challenge'
-        || /__cf_chl_(?:rt_tk|opt|tk)|\/cdn-cgi\/challenge-platform\/h\/[bg]\/orchestrate|id=["']?cf-challenge-running["']?/i.test(rawHtml)
-        || (itChu && /challenges\.cloudflare\.com\/turnstile|class=["'][^"']*cf-turnstile|www\.google\.com\/recaptcha|class=["'][^"']*g-recaptcha|hcaptcha\.com\/1\/api\.js|class=["'][^"']*h-captcha|arkoselabs\.com|datadome\.co|captcha-delivery\.com|ddos-guard|_Incapsula_Resource|sucuri_cloudproxy|px-captcha|_pxCaptcha|kpsdk|awswaf|aws-waf-token|geetest/i.test(rawHtml))
-        || (itChu && /(?:just a moment\.\.\.|checking (?:if the site connection is secure|your browser)|attention required!\s*\|\s*cloudflare|enable javascript and cookies to continue|verify you are human|please verify you are human|confirm you are human|i am not a robot|complete the security check|press (?:&|and) hold|xác minh bạn là (?:người|con người)|xác thực không phải người máy)/i.test(headAndBody));
+    let chiTiet = '';
+    let m = null;
+    if (cfMitigated === 'challenge') chiTiet = 'Cloudflare trả về trang thử thách';
+    else if (/__cf_chl_(?:rt_tk|opt|tk)|\/cdn-cgi\/challenge-platform\/h\/[bg]\/orchestrate|id=["']?cf-challenge-running["']?/i.test(rawHtml)) chiTiet = 'trang thử thách của Cloudflare';
+    else if (itChu && ngoThuThach && (m = rawHtml.match(MA_CHONG_BOT_RE))) chiTiet = `trang ít chữ có mã ${tenMaChongBot(m[0])}`;
+    else if (itChu && (m = headAndBody.match(CAU_THU_THACH_RE))) chiTiet = `trang ghi "${m[0].trim().slice(0, 48)}"`;
 
-    if (hasChallengeMarker) {
-        return { loai: 'captcha', lyDo: 'Trang có xác minh chống bot (CAPTCHA / Cloudflare Turnstile) — bot dừng lại để bạn tự mở kiểm tra trên trình duyệt.' };
+    if (chiTiet) {
+        return { loai: 'captcha', lyDo: `Trang có xác minh chống bot (CAPTCHA / Cloudflare Turnstile — ${chiTiet}) — bot dừng lại để bạn tự mở kiểm tra trên trình duyệt.` };
     }
 
     if (status === 401 || (hasPasswordInput && cleanText.length < 1000 && /(?:đăng nhập|sign in|log in|login|authenticate|sso|oauth)/i.test(headAndBody))) {
@@ -344,13 +358,27 @@ export function taiMotLan(url, { hetLuc = Date.now() + TRANG_TIMEOUT_MS, method 
     });
 }
 
-const THUC_THE = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const THUC_THE = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+    ndash: '–', mdash: '—', hellip: '…', bull: '•', copy: '©', reg: '®', trade: '™',
+    lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»',
+    agrave: 'à', aacute: 'á', acirc: 'â', atilde: 'ã', auml: 'ä', aring: 'å',
+    egrave: 'è', eacute: 'é', ecirc: 'ê', euml: 'ë',
+    igrave: 'ì', iacute: 'í', icirc: 'î', iuml: 'ï',
+    ograve: 'ò', oacute: 'ó', ocirc: 'ô', otilde: 'õ', ouml: 'ö',
+    ugrave: 'ù', uacute: 'ú', ucirc: 'û', uuml: 'ü', yacute: 'ý',
+    Agrave: 'À', Aacute: 'Á', Acirc: 'Â', Atilde: 'Ã',
+    Egrave: 'È', Eacute: 'É', Ecirc: 'Ê',
+    Igrave: 'Ì', Iacute: 'Í', Icirc: 'Î',
+    Ograve: 'Ò', Oacute: 'Ó', Ocirc: 'Ô', Otilde: 'Õ',
+    Ugrave: 'Ù', Uacute: 'Ú', Ucirc: 'Û', Yacute: 'Ý'
+};
 const giaiThucThe = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, k) => {
     if (k[0] === '#') {
         const n = k[1].toLowerCase() === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
         return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
     }
-    return THUC_THE[k.toLowerCase()] ?? m;
+    return THUC_THE[k] ?? THUC_THE[k.toLowerCase()] ?? m;
 });
 
 const THE_RONG = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -515,7 +543,7 @@ function hoanTatTrang({ url, tieuDe = '', chu = '', cat = false, cheDo, dauHieu 
         canhBao: ds.map(moTaDauHieu),
         dauHieu: ds,
         mucDo: ketLuanLink(ds),
-        lienKet: (lienKet || []).filter(l => !LENH_CHO_AI.test(`${l.chu} ${l.url}`)).slice(0, 40)
+        lienKet: (lienKet || []).filter(l => !chuaLenhChoAI(`${l.chu} ${l.url}`)).slice(0, 40)
     };
 }
 
@@ -667,9 +695,85 @@ export async function kiemTraLink(u) {
     }
 }
 
+export async function khamPhaWebTrongSandbox(u, { onTrangSanSang, tongHanMs = 120000, taiAnh = false } = {}) {
+    if (typeof onTrangSanSang !== 'function') throw new Error('Thiếu hàm điều khiển onTrangSanSang');
+    const urlDau = kiemUrl(u);
+    const dauHieuUrl = phanTichUrl(urlDau);
+    if (laDuoiTepNguyHiem(urlDau.pathname)) {
+        throw loiCoDauHieu('Link trỏ tới tệp thực thi / nén — chặn tải để bảo vệ máy', [...dauHieuUrl, dauHieuTaiXuong({ ten: decodeURIComponent(path.basename(urlDau.pathname)) })]);
+    }
+    await choNhipDoMien(urlDau.hostname, laGocTest(urlDau.origin));
+    try {
+        return await moBangSandbox(urlDau.href, { urlDau: urlDau.href, onTrangSanSang, tongHanMs, taiAnh });
+    } catch (err) {
+        if (err?.code === 'captcha' || err?.code === 'rate_limit') nghiMien(err.hostCooldown || urlDau.hostname, err.choMs);
+        if (err instanceof WebError) err.dauHieu = gopDauHieu(dauHieuUrl, err.dauHieu || []);
+        throw err;
+    }
+}
+
+// ---------- robots.txt (RFC 9309, nhóm "User-agent: *") — khám phá chỉ bấm link trang cho phép ----------
+
+const robotsDaTai = new Map();   // origin → { luc, luat }
+
+/** robots.txt → luật của nhóm "User-agent: *": [{ cho: boolean, duong: string }] */
+export function phanTichRobots(txt) {
+    const nhom = [];
+    let cur = null;
+    let vuaUA = false;
+    for (const raw of String(txt || '').split(/\r?\n/)) {
+        const m = raw.replace(/#.*$/, '').trim().match(/^([A-Za-z-]+)\s*:\s*(.*)$/);
+        if (!m) continue;
+        const k = m[1].toLowerCase();
+        const v = m[2].trim();
+        if (k === 'user-agent') {
+            if (!cur || !vuaUA) { cur = { ua: [], luat: [] }; nhom.push(cur); }
+            cur.ua.push(v.toLowerCase());
+            vuaUA = true;
+        } else {
+            vuaUA = false;
+            if ((k === 'allow' || k === 'disallow') && cur && v) cur.luat.push({ cho: k === 'allow', duong: v });
+        }
+    }
+    return nhom.filter(g => g.ua.includes('*')).flatMap(g => g.luat);
+}
+
+const khopRobots = (mau, duong) => {
+    const coDuoi = mau.endsWith('$');
+    const than = coDuoi ? mau.slice(0, -1) : mau;
+    return new RegExp(`^${than.split('*').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}${coDuoi ? '$' : ''}`).test(duong);
+};
+
+/** Luật dài (cụ thể) nhất thắng; dài bằng nhau thì Allow thắng; không luật nào khớp → được phép */
+export function robotsChoPhepDuong(luat, duong) {
+    let tot = null;
+    for (const l of luat || []) {
+        if (!khopRobots(l.duong, duong)) continue;
+        if (!tot || l.duong.length > tot.duong.length || (l.duong.length === tot.duong.length && l.cho)) tot = l;
+    }
+    return !tot || tot.cho;
+}
+
+/** Trang có cho phép mở đường dẫn này không (tải robots.txt qua bộ tải an toàn, nhớ 1 giờ; tải lỗi / 4xx → cho phép) */
+export async function robotsChoPhep(urlObj) {
+    const goc = urlObj.origin;
+    let c = robotsDaTai.get(goc);
+    if (!c || Date.now() - c.luc > 3600000) {
+        let luat = [];
+        try {
+            const r = await taiMotLan(kiemUrl(`${goc}/robots.txt`), { hetLuc: Date.now() + 5000, gioiHan: 256 * 1024 });
+            if (r.status === 200 && !r.chuyen) luat = phanTichRobots(giaiMaChu(r.body, String(r.headers['content-type'] || 'text/plain')));
+        } catch { /* không tải được robots.txt → coi như không cấm */ }
+        c = { luc: Date.now(), luat };
+        robotsDaTai.set(goc, c);
+    }
+    return robotsChoPhepDuong(c.luat, `${urlObj.pathname}${urlObj.search}`);
+}
+
 export const _noiBo = {
     xoaBoNhoTen() { tenRieng = { luc: 0, ds: [] }; },
     xoaCooldownMien() { mienCuoi.clear(); mienBiChanDen.clear(); },
+    xoaRobots() { robotsDaTai.clear(); },
     choPhepGocTest(goc) { GOC_TEST.add(new URL(goc).origin); },
     choPhepCongTest(goc) { CONG_TEST.add(new URL(goc).origin); },
     datDocSandboxGia(fn) { customSandboxFn = fn; },

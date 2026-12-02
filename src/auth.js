@@ -2,22 +2,31 @@
  * Module quản lý và kiểm tra trạng thái xác thực Zalo Web
  */
 
+// Các selector đánh dấu đã đăng nhập thành công vào Zalo Web (dùng chung với src/canhphien.js)
+export const SEL_DA_DANG_NHAP = [
+    '#main-tab',
+    '#chatView',
+    '.nav__tabs',
+    'div[data-translate-inner="STR_MENU_CHAT"]',
+    '.left-sidebar-item',
+    '#conv-list'
+];
+
+// Dấu hiệu trang mã QR. src/canhphien.js chỉ dùng các selector rõ ràng; 'canvas' quá chung (trang chat cũng có)
+// nên chỉ dùng lúc khởi động, khi chưa thấy dấu hiệu đăng nhập nào.
+export const SEL_MA_QR = [
+    '.qrcode',
+    '.qr-container',
+    'img[alt="QR Code"]',
+    '.canvas-qr-code'
+];
+
 export async function checkLoginStatus(page) {
     try {
         // Chờ 3 giây để trang load các thành phần
         await page.waitForTimeout(3000);
 
-        // Các selector đánh dấu đã đăng nhập thành công vào Zalo Web
-        const loggedInSelectors = [
-            '#main-tab',
-            '#chatView',
-            '.nav__tabs',
-            'div[data-translate-inner="STR_MENU_CHAT"]',
-            '.left-sidebar-item',
-            '#conv-list'
-        ];
-
-        for (const selector of loggedInSelectors) {
+        for (const selector of SEL_DA_DANG_NHAP) {
             const el = await page.$(selector);
             if (el) {
                 return { isLoggedIn: true };
@@ -25,13 +34,7 @@ export async function checkLoginStatus(page) {
         }
 
         // Kiểm tra xem có đang ở trang QR Code không
-        const qrSelectors = [
-            '.qrcode',
-            '.qr-container',
-            'img[alt="QR Code"]',
-            '.canvas-qr-code',
-            'canvas'
-        ];
+        const qrSelectors = [...SEL_MA_QR, 'canvas'];
 
         for (const selector of qrSelectors) {
             const el = await page.$(selector);

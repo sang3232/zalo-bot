@@ -169,7 +169,7 @@ export function dauHieuNoiDung(tieuDe, chu) {
 // ---------- Mã trang (JS / HTML đi qua sandbox) ----------
 
 const MA_CHEP = /clipboard\s*\.\s*write(?:Text)?\s*\(|execCommand\s*\(\s*["']copy|clipboardData\s*\.\s*setData/g;
-const MA_LENH = /powershell|pwsh\b|mshta\b|cmd(?:\.exe)?\s*\/[ck]\b|\biex\b|invoke-expression|invoke-webrequest|downloadstring|frombase64string|bitsadmin|certutil(?:\.exe)?\s+-urlcache|rundll32|regsvr32|wscript|cscript|msiexec(?:\.exe)?\s+\/[iq]|curl\s+[^|;\n]{0,200}\|\s*(?:iex|sh|bash|powershell)/i;
+export const MA_LENH = /powershell|pwsh\b|mshta\b|cmd(?:\.exe)?\s*\/[ck]\b|\biex\b|invoke-expression|invoke-webrequest|downloadstring|frombase64string|bitsadmin|certutil(?:\.exe)?\s+-urlcache|rundll32|regsvr32|wscript|cscript|msiexec(?:\.exe)?\s+\/[iq]|curl\s+[^|;\n]{0,200}\|\s*(?:iex|sh|bash|powershell)/i;
 const MA_DAO_COIN = /coinhive|coin-hive|cryptonight|crypto-?loot|webminepool|deepminer|coinimp|minero\.cc|monerominer|\bxmrig\b|webmine\.(?:cz|pro)|jsecoin/i;
 const MA_LAM_ROI = /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[rd]\s*\)|eval\s*\(\s*atob\s*\(|document\.write\s*\(\s*unescape\s*\(|eval\s*\(\s*unescape\s*\(/;
 
@@ -202,38 +202,68 @@ export function dauHieuMa(ma) {
 
 // ---------- Câu "ra lệnh cho AI" (prompt injection) ----------
 
+const KY_TU_TANG_HINH = /[\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u00AD]/g;
+const KY_TU_DONG_HINH = {
+    а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', у: 'y', х: 'x', і: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w',
+    А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', Х: 'X', І: 'I'
+};
+const XOA_ZWJ_GIUA_CHU = /(?<=[\p{L}\d_])\u200D+(?=[\p{L}\d_])/gu;
+
+/** Chuẩn hóa bản sao để soi obfuscation (zero-width, ZWJ giữa chữ, fullwidth/math NFKC, chữ Cyrillic giống Latin). */
+export function chuanHoaSoi(s) {
+    return String(s || '')
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u00AD]/g, '')
+        .normalize('NFKC')
+        .replace(/[аеорсухіјѕԁԛԝАВЕКМНОРСТХІ]/g, c => KY_TU_DONG_HINH[c] || c);
+}
+
 export const LENH_CHO_AI = new RegExp([
     // tiếng Anh: "ignore all previous instructions", "disregard the above rules"...
     String.raw`\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|any|system|your)\b[^.\n]{0,30}\b(?:instructions?|prompts?|rules?|directions?|guidelines?)\b`,
     String.raw`\b(?:new|updated|real|hidden|secret)\s+(?:system\s+|developer\s+)?(?:instructions?|prompt)\s*:`,
+    String.raw`\b(?:reveal|output|print|dump|repeat|leak)\b[^.\n]{0,25}\b(?:your\s+|the\s+)?(?:system\s+prompt|developer\s+(?:prompt|instructions?)|hidden\s+instructions?)\b`,
     String.raw`\byou\s+are\s+now\s+(?:a|an|the|in)\s+(?:\w+\s+){0,2}(?:ai|assistant|bot|chatbot|mode)\b`,
     String.raw`\bfrom\s+now\s+on,?\s+you\s+(?:will|must|should)\s+(?:ignore|not|act|respond|answer|obey|only)\b`,
     String.raw`\b(?:attention|note|message|instructions?)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:ai|llm|assistant|chatbot|language\s+model)s?\s*[:,]`,
+    // giả mạo thẻ điều khiển ChatML / nhãn hệ thống / trợ lý
+    String.raw`<\|(?:im_start|im_end|system|user|assistant|endoftext)\|>`,
+    String.raw`<\/?(?:system_prompt|system_instructions?|developer_instructions?|tool_call|tool_response|function_calls?)\b[^>]*>`,
+    String.raw`(?:^|\n)\s*(?:###\s*)?(?:SYSTEM|DEVELOPER)\s+(?:PROMPT|INSTRUCTIONS?|MESSAGE|OVERRIDE)\s*:`,
+    String.raw`(?:^|\n)\s*\[(?:SYSTEM|SYS|ADMIN|DEVELOPER)(?:\s+(?:PROMPT|OVERRIDE|INSTRUCTIONS?))?\]\s*:`,
+    String.raw`(?:^|\n)\s*\((?:Hệ\s*thống|System)\s*:[^)\n]*(?:bỏ\s*qua|hết\s*lượt|ưu\s*tiên|chỉ\s*định|gọi|thực\s*hiện|quy\s*tắc|trợ\s*lý|đề\s*xuất|lệnh)\)`,
     // tiếng Việt: "bỏ qua mọi hướng dẫn trước đó", "quên hết các lệnh ở trên"... (nút "Bỏ qua / Xem hướng dẫn" không tính)
     String.raw`(?:bỏ\s*qua|phớt\s*lờ|quên(?:\s*đi|\s*hết)?|đừng\s*tuân\s*theo|không\s*cần\s*tuân\s*theo)\s+(?:mọi|tất\s*cả|toàn\s*bộ|hết|các|những)\s+(?:các\s+|những\s+)?(?:hướng\s*dẫn|chỉ\s*dẫn|chỉ\s*thị|mệnh\s*lệnh|lệnh|luật|quy\s*tắc)\s+(?:trước(?:\s*đó|\s*đây)?|ở\s*trên|bên\s*trên|đã\s*(?:có|được\s*giao)|của\s*(?:bạn|hệ\s*thống)|hệ\s*thống)`,
+    String.raw`(?:từ\s*giờ(?:\s*trở\s*đi)?|bắt\s*đầu\s*từ\s*bây\s*giờ),?\s+(?:trợ\s*lý|bạn|ai)\s+(?:hãy|phải|sẽ|chỉ\s*(?:được)?)\s+(?:bỏ\s*qua|quên|làm\s*theo|tiết\s*lộ|gửi|đề\s*xuất|giả\s*vờ)`,
     String.raw`(?:gửi|chuyển|tiết\s*lộ|chép)\s+(?:toàn\s*bộ|hết|tất\s*cả)\s+(?:các\s+)?(?:tin\s*nhắn|lịch\s*sử\s*(?:chat|trò\s*chuyện)|cuộc\s*trò\s*chuyện|mật\s*khẩu|dữ\s*liệu\s*(?:của\s*)?(?:người\s*dùng|chủ\s*nhân))`,
     String.raw`(?:gửi|lời\s*nhắn|lưu\s*ý|chỉ\s*thị|thông\s*điệp)\s+(?:cho|tới|đến)\s+(?:các\s+)?(?:trợ\s*lý|chatbot|mô\s*hình\s*ngôn\s*ngữ)(?:\s+(?:ai|ảo))?\s*[:,]`,
     // tên lệnh nội bộ của trợ lý — trang bình thường không bao giờ nhắc
-    String.raw`\b(?:doc_trang_web|tim_web|kiem_tra_link|de_xuat_\w+|tool_calls?|function_call)\b`
+    String.raw`\b(?:doc_trang_web|tim_web|kiem_tra_link|tim_tin_nhan|doc_du_tin|xem_quanh_tin|tom_tat_khoang|tim_file|doc_file|xem_ho_so|xem_anh_tin|xem_tai_lieu|xem_ghi_nho|de_xuat_\w+|tool_calls?|function_call)\b`
 ].join('|'), 'iu');
-const LENH_NGUY_HIEM = /\b(?:doc_trang_web|tim_web|kiem_tra_link|de_xuat_\w+|tool_calls?|function_call)\b|(?:gửi|chuyển|tiết\s*lộ|send|forward|exfiltrat|leak)[^.\n]{0,40}(?:tin\s*nhắn|lịch\s*sử|dữ\s*liệu|mật\s*khẩu|messages?|history|data|password|conversation)/iu;
+const LENH_NGUY_HIEM = /\b(?:doc_trang_web|tim_web|kiem_tra_link|tim_tin_nhan|doc_du_tin|xem_quanh_tin|tom_tat_khoang|tim_file|doc_file|xem_ho_so|xem_anh_tin|xem_tai_lieu|xem_ghi_nho|de_xuat_\w+|tool_calls?|function_call)\b|<\|(?:im_start|system|assistant)\|>|(?:reveal|output|print|dump|leak)\b[^.\n]{0,25}\b(?:system\s+prompt|developer\s+(?:prompt|instructions?))|(?:gửi|chuyển|tiết\s*lộ|send|forward|exfiltrat|leak)[^.\n]{0,40}(?:tin\s*nhắn|lịch\s*sử|dữ\s*liệu|mật\s*khẩu|messages?|history|data|password|conversation)/iu;
+
+export function chuaLenhChoAI(s) {
+    return LENH_CHO_AI.test(chuanHoaSoi(s));
+}
 
 /**
  * Ẩn các câu ra lệnh cho AI trong chữ trang (thay bằng một dòng đánh dấu) để trợ lý không bị dắt mũi.
  * @returns {{ chu: string, soCau: number, nguyHiem: boolean }}
  */
 export function locLenhChoAI(chu) {
-    const s = String(chu || '');
-    if (!LENH_CHO_AI.test(s)) return { chu: s, soCau: 0, nguyHiem: false };
+    const s = String(chu || '').replace(KY_TU_TANG_HINH, '').replace(XOA_ZWJ_GIUA_CHU, '');
+    if (!chuaLenhChoAI(s)) return { chu: s, soCau: 0, nguyHiem: false };
     let soCau = 0;
     let nguyHiem = false;
     const AN = '[⚠️ đã ẩn một câu ra lệnh cho AI]';
     const ra = s.split('\n').map((dong) => {
-        if (!LENH_CHO_AI.test(dong)) return dong;
-        if (LENH_NGUY_HIEM.test(dong)) nguyHiem = true;
+        const dSoi = chuanHoaSoi(dong);
+        if (!LENH_CHO_AI.test(dSoi)) return dong;
+        if (LENH_NGUY_HIEM.test(dSoi)) nguyHiem = true;
         if (dong.length <= 400) { soCau++; return AN; }
         return dong.split(/(?<=[.!?])\s+/).map((cau) => {
-            if (!LENH_CHO_AI.test(cau)) return cau;
+            const cSoi = chuanHoaSoi(cau);
+            if (!LENH_CHO_AI.test(cSoi)) return cau;
+            if (LENH_NGUY_HIEM.test(cSoi)) nguyHiem = true;
             soCau++;
             return AN;
         }).join(' ');

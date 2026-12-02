@@ -238,7 +238,7 @@ function quanSatTrang() {
         theFile: '.file-message__container',
         tenFile: '.file-message__content-title',                 // thuộc tính title = tên file đầy đủ
         dungLuong: '.file-message__content-info-size',
-        anh: 'img.zimg-el',                                      // ảnh trong tin (ảnh đại diện là img.a-child)
+        anh: 'img.zimg-el, .image-box__image img, .collage-wrapper img, .chat-message-picture img, .img-msg-v2 img, [class*="photo-message" i] img',   // ảnh trong tin (ảnh đại diện là img.a-child)
         nguoiGuiTrongNhom: '[class*="sender-name" i]',           // (đoán) tên thành viên trên tin trong nhóm
         thanhGhim: '.pin-bar, .pin-bar-v2, [data-id="div_PinBar"], .pin-board, .chat-pinned-message, [class*="pin-bar" i], [class*="pin-board" i]',
         noiDungGhim: '.pin-bar-content, .pin-content, [class*="pin-content" i], [class*="pin-text" i]',
@@ -471,17 +471,36 @@ function quanSatTrang() {
             const dungLuong = (the.querySelector(SEL.dungLuong)?.textContent || '').trim();
             if (ten) file = { ten, dungLuong };
         }
-        const soAnh = item.querySelectorAll(SEL.anh).length;
+        const anhEls = [...item.querySelectorAll(SEL.anh)]
+            .filter(img => !img.closest('.file-message__container, .image-box__preview-thumb, [class*="quote" i], .emoji-list-wrapper, .zavatar'));
+        const soAnh = new Set(anhEls).size || (item.querySelector('.image-box__preview-thumb') && !item.querySelector(SEL.theFile) ? 1 : 0);
 
-        // Bắt bình chọn (Poll)
+        // Bắt bình chọn (Poll) — nếu cấu trúc class Zalo đổi làm thiếu tiêu đề/phương án thì vẫn lấy toàn bộ chữ trong thẻ
         let poll = null;
         const thePoll = item.querySelector(SEL.theBinhChon);
         if (thePoll) {
             const chEl = thePoll.querySelector(SEL.cauHoiBinhChon);
-            const cauHoi = (chEl?.textContent || '').trim();
-            const luaChon = [...thePoll.querySelectorAll(SEL.luaChonBinhChon)].map(o => o.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+            let cauHoi = (chEl?.textContent || '').trim();
+            let luaChon = [...thePoll.querySelectorAll(SEL.luaChonBinhChon)].map(o => o.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
             const ttEl = thePoll.querySelector(SEL.trangThaiBinhChon);
             const trangThai = (ttEl?.textContent || '').trim();
+            if (!chEl && !luaChon.length) {
+                const dongPoll = layChu(thePoll).split('\n').map(s => s.trim()).filter(Boolean);
+                if (dongPoll.length) {
+                    cauHoi = dongPoll[0];
+                    luaChon = dongPoll.slice(1);
+                }
+            }
+            if ((!cauHoi || cauHoi === 'Bình chọn') && !luaChon.length && duLieu?.msg) {
+                const dm = thuJson(duLieu.msg);
+                if (dm && typeof dm === 'object') {
+                    cauHoi = String(dm.question || dm.title || dm.topic || dm.params?.question || dm.params?.title || cauHoi || '').trim();
+                    const rawOpts = dm.options || dm.params?.options || dm.choices || [];
+                    if (Array.isArray(rawOpts) && rawOpts.length) {
+                        luaChon = rawOpts.map(o => typeof o === 'string' ? o : (o?.content || o?.title || o?.text || '')).filter(Boolean);
+                    }
+                }
+            }
             const daChot = /đã khoá|đã chốt|kết thúc|closed|locked/i.test(trangThai) || luaChon.some(l => /đã chốt|thắng|winner/i.test(l));
             poll = { cauHoi: cauHoi || 'Bình chọn', luaChon, trangThai, daChot };
         }
@@ -540,6 +559,8 @@ function quanSatTrang() {
         return false;
     }
 
+    const LA_SU_KIEN_NHOM = /(?:tham gia cuộc bình|cuộc bình chọn|đã tạo cuộc bình|đã chốt cuộc bình|đã ghim (?:một )?tin|đã bỏ ghim|đã thêm .+ vào nhóm|đã rời(?: khỏi)? nhóm|đổi tên nhóm)/i;
+
     // Một dòng hội thoại ở thanh bên trái
     function docHoiThoai(muc) {
         const tenEl = muc.querySelector(SEL.tenHoiThoai);
@@ -557,7 +578,7 @@ function quanSatTrang() {
         return {
             ten, nguoi, laToi, rieng, noiDung, file,
             vuaGui: laVuaGui(muc.querySelector(SEL.gioXemTruoc)),
-            laNhom: !rieng && (!!muc.querySelector(SEL.anhNhieuNguoi) || (!!nguoi && !laToi))
+            laNhom: !rieng && (!!muc.querySelector(SEL.anhNhieuNguoi) || (!!nguoi && !laToi) || LA_SU_KIEN_NHOM.test(noiDung))
         };
     }
 
@@ -589,14 +610,51 @@ function quanSatTrang() {
         return true;
     }
 
-    // Đọc bù (src/docbu.js): mọi tin đang hiện trong khung chat đang mở, kể cả tin cũ
-    window.__zaloBotDocKhungChat = () => [...document.querySelectorAll(SEL.tinNhan)]
-        .map(el => {
-            const info = describeChatNode(el);
-            info.thuHoi = laThuHoi(String(info.content || '').replace(/\n/g, ' ').trim());
-            return info;
-        })
-        .filter(x => x.content && x.msgId);
+    // Đọc bù (src/docbu.js) & đọc đủ (src/docdu.js): mọi tin đang hiện trong khung chat đang mở, kể cả tin cũ.
+    // Khi gomHeThong = true (docdu.js): giữ cả tin sự kiện / thẻ bình chọn không mang bb_msg_id_* để khớp bản đủ.
+    window.__zaloBotDocKhungChat = ({ gomHeThong = false } = {}) => {
+        const ds = [...document.querySelectorAll(SEL.tinNhan)]
+            .map(el => {
+                const info = describeChatNode(el);
+                info.thuHoi = laThuHoi(String(info.content || '').replace(/\n/g, ' ').trim());
+                return info;
+            })
+            .filter(x => x.content && (gomHeThong || x.msgId));
+        if (!gomHeThong) return ds;
+        const title = getChatTitle();
+        const daCo = new Set(ds.map(x => `${x.msgId}|${x.content.slice(0, 80)}`));
+        const phanTuPhu = document.querySelectorAll('[class*="event-message" i], [class*="sys-msg" i], [class*="system-msg" i], [class*="poll" i]');
+        for (const el of phanTuPhu) {
+            if (el.closest(SEL.tinNhan)) continue;
+            if (el.parentElement?.closest('[class*="event-message" i], [class*="sys-msg" i], [class*="system-msg" i], [class*="poll" i]')) continue;
+            const text = layChu(el);
+            if (!text || text.length < 3 || laThuHoi(text)) continue;
+            const laPoll = /poll|vote/i.test(`${el.className || ''} ${el.getAttribute('data-id') || ''}`);
+            const content = laPoll && !text.startsWith('[Bình chọn]') ? `[Bình chọn] ${text}` : text;
+            const key = `${el.id || ''}|${content.slice(0, 80)}`;
+            if (daCo.has(key)) continue;
+            daCo.add(key);
+            ds.push({
+                kind: laPoll ? 'poll' : 'event',
+                sender: title,
+                nguoiGui: '',
+                content,
+                isGroup: true,
+                groupName: title,
+                isSelf: false,
+                kenhCuaToi: false,
+                file: null,
+                soAnh: 0,
+                isPinned: false,
+                tuHuy: false,
+                msgId: el.id || '',
+                guiLuc: 0,
+                gioGui: '',
+                thuHoi: false
+            });
+        }
+        return ds;
+    };
 
     // Thanh bên là danh sách React ảo: tin mới đến thì CHỮ trong dòng có sẵn đổi, không có phần tử mới
     // → so nội dung xem trước của từng đoạn chat với lần quét trước.
@@ -607,7 +665,8 @@ function quanSatTrang() {
             const h = docHoiThoai(muc);
             if (!h || !h.noiDung) return;
             if (h.rieng) tenChatRieng = h.ten;
-            nhomTheoTen.set(h.ten, h.laNhom);
+            const laNhom = h.laNhom || (!!nhomTheoTen.get(h.ten) && !h.rieng);
+            nhomTheoTen.set(h.ten, laNhom);
             const kyHieu = `${h.nguoi}|${h.noiDung}`;
             const kyHieuTruoc = xemTruocCu.get(h.ten);
             if (kyHieuTruoc === kyHieu) return;
@@ -618,7 +677,7 @@ function quanSatTrang() {
                 // trước đó (dòng mới cuộn tới, mới tải trang) thì không biết tin nào → bỏ. Tin của mình thì thôi.
                 const cuoi = tinCuoi.get(h.ten);
                 if (isReady && kyHieuTruoc !== undefined && cuoi && !h.laToi && !h.rieng) {
-                    baoThuHoi({ kind: 'conv', chat: h.ten, nguoi: h.laNhom ? cuoi.nguoi : h.ten, xemTruoc: cuoi.chu, live: true });
+                    baoThuHoi({ kind: 'conv', chat: h.ten, nguoi: laNhom ? cuoi.nguoi : h.ten, xemTruoc: cuoi.chu, live: true });
                 }
                 return;
             }
@@ -630,9 +689,9 @@ function quanSatTrang() {
             dispatch({
                 kind: 'conv',
                 sender: h.laToi ? `Tôi (ở ${h.ten})` : h.ten,
-                nguoiGui: h.laToi || h.rieng ? 'Tôi' : (h.laNhom ? h.nguoi : h.ten),
+                nguoiGui: h.laToi || h.rieng ? 'Tôi' : (laNhom ? h.nguoi : h.ten),
                 content: h.noiDung,
-                isGroup: h.laNhom,
+                isGroup: laNhom,
                 groupName: h.ten,
                 isSelf: h.laToi,
                 kenhCuaToi: !!h.rieng,

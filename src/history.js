@@ -35,6 +35,8 @@ export function addMessage(msg) {
         guiLuc: Number.isFinite(msg.guiLuc) ? msg.guiLuc : null,   // giờ gửi thật (listener đọc từ Zalo)
         isSelf: !!msg.isSelf,
         isTest: !!msg.isTest,
+        ...(Number(msg.soAnh) > 0 ? { soAnh: Number(msg.soAnh) } : {}),
+        ...(msg.msgId ? { msgId: String(msg.msgId).slice(0, 100) } : {}),
         // Tin trả lời: người + chữ của tin được trích dẫn (ma = mã tin gốc trong kho, pipeline điền sau khi lưu kho)
         ...(msg.traLoi && (msg.traLoi.nguoi || msg.traLoi.chu)
             ? { traLoi: { nguoi: String(msg.traLoi.nguoi || '').slice(0, 200), chu: String(msg.traLoi.chu || '').slice(0, 500), ma: null } }
@@ -128,6 +130,36 @@ export function suaTinBiCatTheoChu(doanChat, chuCu, content) {
     return null;
 }
 
+/** Cập nhật danh sách ảnh đính kèm cho tin trong lịch sử (khi chụp xong hoặc đọc lại) */
+export function suaAnhTin(id, { anh, maKho = null, soAnh = 0 } = {}) {
+    const item = state.messages.find(m => m.id === id);
+    if (!item) return null;
+    if (maKho != null && !item.maKho) item.maKho = maKho;
+    if (Number(soAnh) > 0) item.soAnh = Math.max(Number(item.soAnh) || 0, Number(soAnh));
+    if (Array.isArray(anh) && anh.length) item.anh = anh;
+    writer.schedule();
+    bus.emit('chat-update', item);
+    return item;
+}
+
+/** Gắn ảnh vào tin lịch sử khớp theo `maKho` hoặc (đoạn chat + mốc giờ + tin ảnh) khi mở chat đọc bù */
+export function suaAnhTinTheoKho({ maKho = null, doanChat = '', luc = Date.now(), anh = [], soAnh = 0 } = {}) {
+    if (!Array.isArray(anh) || !anh.length) return null;
+    const chat = chuanTenChat(doanChat);
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+        const m = state.messages[i];
+        if (maKho != null && m.maKho === maKho) return suaAnhTin(m.id, { anh, maKho, soAnh });
+        if (!chat || chuanTenChat(khoaDoanChat(m)) !== chat) continue;
+        const laTinAnh = Number(m.soAnh) > 0 || /^\[?(?:Hình ảnh|hình ảnh|image)\]?$/i.test(String(m.content || '').trim());
+        if (!laTinAnh) continue;
+        const mLuc = Number(m.guiLuc) || Number(m.at) || 0;
+        if (Math.abs(mLuc - luc) <= 180000 && (!m.anh || !m.anh.length)) {
+            return suaAnhTin(m.id, { anh, maKho, soAnh });
+        }
+    }
+    return null;
+}
+
 export function addAlert(alert) {
     const item = {
         id: crypto.randomUUID(),
@@ -148,20 +180,38 @@ export function getHistory() {
 }
 
 const DUOI_CAT_RE = /(?:…|\.\.\.)\s*$/;
-const boCat = (s) => String(s || '').normalize('NFC').replace(DUOI_CAT_RE, '').replace(/\s+/g, ' ').trim();
+const boCat = (s) => String(s || '')
+    .normalize('NFC')
+    .replace(DUOI_CAT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\[?(?:Hình ảnh|hình ảnh|image)\]?(?=\s|$)/i, 'hình ảnh');
 
 /**
  * Đánh dấu tin trong lịch sử giao diện (tin gần nhất cùng đoạn chat + cùng nội dung, chịu được trường hợp một bên
- * bị cắt "…" còn bên kia là bản đủ): `thuHoi` (người gửi thu hồi), `luaDao` (lý do nghi lừa đảo). Trả về tin đã sửa (hoặc null).
+ * bị cắt "…" còn bên kia là bản đủ, hoặc `[Hình ảnh]` ↔ `Hình ảnh`): `thuHoi` (người gửi thu hồi), `luaDao` (lý do nghi lừa đảo). Trả về tin đã sửa (hoặc null).
  */
-export function danhDauTinLichSu({ doanChat, noiDung, guiLuc = null }, them) {
+export function danhDauTinLichSu({ doanChat, noiDung, guiLuc = null, maKho = null, msgId = '' }, them) {
     const chat = chuanTenChat(doanChat);
     const nd = String(noiDung || '').trim();
     const b = boCat(nd);
     const ndCat = DUOI_CAT_RE.test(nd);
     for (let i = state.messages.length - 1; i >= 0; i--) {
         const m = state.messages[i];
+        if (maKho != null && m.maKho === maKho) {
+            Object.assign(m, them);
+            writer.schedule();
+            bus.emit('chat-update', m);
+            return m;
+        }
+        if (msgId && m.msgId && m.msgId === msgId && (!chat || chuanTenChat(khoaDoanChat(m)) === chat)) {
+            Object.assign(m, them);
+            writer.schedule();
+            bus.emit('chat-update', m);
+            return m;
+        }
         if (chuanTenChat(khoaDoanChat(m)) !== chat) continue;
+        if (them?.thuHoi && m.thuHoi) continue;
         const mc = String(m.content || '').trim();
         let khop = mc === nd;
         if (!khop) {

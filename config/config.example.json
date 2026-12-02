@@ -207,8 +207,8 @@
   "localAi": {
     "enabled": false,
     "model": "bonsai-2.5-27b",
-    "binPath": "D:\\llm\\prismml-b12232-cuda13.3\\llama-server.exe",
-    "modelPath": "D:\\llm\\models\\Ternary-Bonsai-2.5-27B-GGUF\\Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+    "binPath": "",
+    "modelPath": "",
     "mmprojPath": "",
     "port": 18085,
     "ctxSize": 32768,

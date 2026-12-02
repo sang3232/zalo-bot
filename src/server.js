@@ -20,12 +20,14 @@ import * as kho from './kho.js';
 import { soTinDaBoQua, biCamDoc } from './camdoc.js';
 import { xoaDuLieuDoanChat } from './xoadulieu.js';
 import { trangThaiTuKhoiDong, datTuKhoiDong } from './tukhoidong.js';
+import { trangThaiEdge, yeuCauKhoiDongLai } from './khoidonglai.js';
+import { quanLyExplorer, ExplorerError } from './troly/explorer_phien.js';
 import { hoiTroLy, danhSachPhien, layPhien, xoaPhien, dungTroLy } from './troly/vong.js';
 import { listHoSo, themHoSo, suaHoSo, xoaHoSo } from './hoso.js';
 import { goiYHoSo } from './troly/goiyhoso.js';
 import { xuLyHanhDong, danhSachHanhDong } from './troly/hanhdong.js';
 import { docThoiDiem } from './troly/congcu.js';
-import { timFile, layFile, thongKeFile, docLai, moThuMucChua, quetVaLap, goiYSapXep, hoanTacLo, luuAnhTroLy, MAX_ANH_TRO_LY_MB, docAnhKho } from './khofile.js';
+import { timFile, layFile, thongKeFile, docLai, moThuMucChua, quetVaLap, goiYSapXep, hoanTacLo, luuAnhTroLy, MAX_ANH_TRO_LY_MB, docAnhKho, datUuTienFile, henLapChiMuc, datRacFile, gomKhongQuanTrongVaoRac, khoiPhucTatCaRac, xoaVinhVienFile, donSachMucRac } from './khofile.js';
 import { deXuat } from './troly/hanhdong.js';
 import { taoBanTin, danhSachCanPhanHoi, boQuaPhanHoi } from './bantin.js';
 import { trangThaiAnDaXem, coTheTuMo } from './andaxem.js';
@@ -35,6 +37,8 @@ import { dsManhMoi, thongKeManhMoi, xuLyManhMoiThuCong } from './manhmoi.js';
 import { tomTatOnThi, chiTietOnThi, suaOnThi, lenKeHoachOn, soanCauHoi, themCauHoi, suaCauHoi, xoaCauHoi, ghiKetQua } from './onthi.js';
 import { kiemTraSucKhoeDOM, layBaoCaoDOMWatchdog } from './domwatchdog.js';
 import { layTrangZalo } from './autoplan.js';
+import { layTrangThaiMang, kiemTraMangNgay } from './ketnoimang.js';
+import { danhSachCachLy, thongKeCachLy, quetLai as quetLaiCachLy, xacNhan as xacNhanCachLy, xoa as xoaCachLy } from './cachly.js';
 import { layViTriNguoiDung, tinhNgayLeTrongNam, layNgayLeSapToi, dongBoNgayLeVaoLich } from './ngayle.js';
 
 /**
@@ -53,6 +57,10 @@ const STATIC_FILES = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
     ['/index.html', ['index.html', 'text/html; charset=utf-8']],
     ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+    ['/explorer', ['explorer.html', 'text/html; charset=utf-8']],
+    ['/explorer.html', ['explorer.html', 'text/html; charset=utf-8']],
+    ['/explorer.js', ['explorer.js', 'text/javascript; charset=utf-8']],
+    ['/explorer.css', ['explorer.css', 'text/css; charset=utf-8']],
     ['/style.css', ['style.css', 'text/css; charset=utf-8']]
 ]);
 const SESSION_COOKIE = 'zb_session';
@@ -74,7 +82,8 @@ const MAX_ASK_BODY_BYTES = Math.ceil(MAX_ANH_HOI * MAX_ANH_TRO_LY_MB * 1048576 *
 const ACTION_PATH = /^\/api\/agent\/actions\/(\d{1,12})$/;
 const MESSAGE_CONTEXT_PATH = /^\/api\/messages\/(\d{1,12})\/context$/;
 const SOURCE_PATH = /^\/api\/sources\/(T|V|TL|F):([\w-]{1,40})$/;
-const FILE_PATH = /^\/api\/files\/(\d{1,12})(?:\/(reveal|reread|to-doc|anh))?$/;
+const FILE_PATH = /^\/api\/files\/(\d{1,12})(?:\/(reveal|reread|to-doc|anh|priority))?$/;
+const CACH_LY_PATH = /^\/api\/cach-ly\/(cl-\d{13}-[0-9a-f]{6})\/(quet|xac-nhan|xoa)$/;
 const QUIZ_ANSWER_PATH = /^\/api\/quiz\/([^/]{1,100})\/answer$/;
 // Góc ôn thi: mã bài thi = mã công việc (UUID); câu hỏi ôn = số
 const ON_THI_PATH = /^\/api\/on-thi\/([0-9a-f-]{36})(?:\/(ke-hoach|cau-hoi\/soan|cau-hoi|ket-qua))?$/;
@@ -162,7 +171,7 @@ function serveStatic(res, [file, type], token) {
     fs.readFile(path.join(PUBLIC_DIR, file), (err, data) => {
         if (err) return sendJson(res, 404, { error: 'Không tìm thấy' });
         res.setHeader('Content-Type', type);
-        if (file === 'index.html') {
+        if (file === 'index.html' || file === 'explorer.html') {
             res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`);
         }
         res.writeHead(200);
@@ -192,17 +201,20 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
     bus.on('tasks', t => broadcast('tasks', t));
     bus.on('docs', d => broadcast('docs', d));
     bus.on('memory', m => broadcast('memory', m));
-    bus.on('tro-ly', e => broadcast('tro-ly', e));                      // trợ lý: từng bước tra, xong, lỗi
+    bus.on('tro-ly', e => broadcast('tro-ly', e));                      // trợ lý: từng bước tra, suy nghĩ, chữ chạy dần, xong, lỗi
+    bus.on('tro-ly-trang-thai', e => broadcast('tro-ly-trang-thai', e)); // trạng thái trực tiếp: đang suy nghĩ / đang chạy lệnh
     bus.on('tro-ly-hanh-dong', h => broadcast('tro-ly-hanh-dong', h));  // hành động chờ duyệt / đã xử lý
     bus.on('ho-so', e => broadcast('ho-so', e));                        // hồ sơ "về bạn" / "ai là ai" đổi
     bus.on('du-lieu-mang', d => broadcast('du-lieu-mang', d));          // đồng hồ dữ liệu trình duyệt bot (src/tietkiem.js)
     bus.on('quiz', q => broadcast('quiz', q));                          // câu hỏi trắc nghiệm đổi
     bus.on('on-thi', o => broadcast('on-thi', o));                      // Góc ôn thi: bài thi / lịch ôn / câu hỏi ôn đổi
     bus.on('kho-file', k => broadcast('kho-file', k));                  // kho file vừa đọc xong vài file
+    bus.on('cach-ly', t => broadcast('cach-ly', t));                    // khu cách ly: file mới / quét xong / xác nhận / xoá
     bus.on('can-phan-hoi', ds => broadcast('can-phan-hoi', ds));        // danh sách tin cần Chủ nhân phản hồi đổi
     bus.on('an-da-xem', s => broadcast('an-da-xem', s));                // vừa chặn "đã xem" / tạm dừng tự mở chat
     bus.on('doc-bu', s => broadcast('doc-bu', s));                      // đọc bù khoảng vắng: bắt đầu / xong
     bus.on('thu-hoi', t => broadcast('thu-hoi', t));                    // tin bị người gửi thu hồi
+    bus.on('mang', m => broadcast('mang', m));                          // trạng thái kết nối Internet / Zalo
     bus.on('status', s => broadcast('status', s));
     bus.on('config', c => broadcast('config', c));
     bus.on('ai', () => broadcast('ai', getAiStatus(loadConfig())));
@@ -216,19 +228,23 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
 
         if (method === 'GET' && route === '/api/state') {
             const config = loadConfig();
+            const hist = getHistory();
+            const messages = khoAnToan(() => kho.boSungAnhLichSu(hist.messages), hist.messages);
             return sendJson(res, 200, {
-                bot: getBotStatus(), ai: getAiStatus(config), localAi: trangThaiLocalAi(config), config, tasks: listTasks(), docs: listDocs(), memory: listGhiNho(),
+                bot: getBotStatus(), mang: khoAnToan(() => layTrangThaiMang()), ai: getAiStatus(config), localAi: trangThaiLocalAi(config), config, tasks: listTasks(), docs: listDocs(), memory: listGhiNho(),
                 kho: khoAnToan(() => kho.thongKe()),
                 aiUsage: khoAnToan(() => thongKeAiUsage()),
                 duLieuMang: khoAnToan(() => thongKeDuLieu(14)),
                 khoFile: khoAnToan(() => thongKeFile()),
+                cachLy: khoAnToan(() => thongKeCachLy()),
                 canPhanHoi: khoAnToan(() => danhSachCanPhanHoi(), []), daBoQua: soTinDaBoQua(),
                 choDuyet: khoAnToan(() => danhSachHanhDong({ trangThai: 'cho', gioiHan: 20 }), []),
                 anDaXem: trangThaiAnDaXem(config),
                 docBu: khoAnToan(() => trangThaiDocBu()),
                 quiz: khoAnToan(() => layTrangThaiTracNghiem(), { cauHoi: [], choTraLoi: 0, daTraLoi: 0 }),
                 onThi: khoAnToan(() => tomTatOnThi(), { baiThi: [], sapToi: 0 }),
-                ...getHistory()
+                messages,
+                alerts: hist.alerts
             });
         }
 
@@ -267,10 +283,40 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             return;
         }
 
+        // 🧭 Khám phá web (Bonsai Web Explorer, src/troly/explorer_phien.js) — trang /explorer; trợ lý dùng chung phiên
+        if (method === 'GET' && route === '/api/explorer/status') {
+            return sendJson(res, 200, { ...quanLyExplorer().trangThai(), trongBot: true });
+        }
+        if (method === 'GET' && route === '/api/explorer/events') {
+            if (!quanLyExplorer().themNguoiXem(req, res)) throw new HttpError(429, 'Quá nhiều trang đang xem');
+            return;
+        }
+        if (method === 'POST' && route === '/api/explorer/start') {
+            const body = await readBody(req);
+            try {
+                const kq = quanLyExplorer().batDau({
+                    url: body.url,
+                    mucTieu: typeof body.mucTieu === 'string' ? body.mucTieu : undefined,
+                    maxBuoc: Math.max(1, Math.min(8, Number(body.maxBuoc) || 5)),
+                    taiAnh: body.taiAnh === true,
+                    dungOpenRouterFallback: body.dungOpenRouterFallback === true,
+                    nguon: 'giao_dien'
+                });
+                return sendJson(res, 200, { ok: true, url: kq.url });
+            } catch (e) {
+                if (e instanceof ExplorerError) throw new HttpError(e.status, e.message);
+                throw e;
+            }
+        }
+        if (method === 'POST' && route === '/api/explorer/stop') {
+            return sendJson(res, 200, { ok: true, stopped: quanLyExplorer().dung() });
+        }
+
         if (method === 'PUT' && route === '/api/config') {
             const config = saveConfig(await readBody(req));
             bus.emit('config', config);
             bus.emit('ai');
+            if (config.khoFile?.enabled) henLapChiMuc(500);
             const localAi = await apDungCauHinhMoi().catch(() => trangThaiLocalAi(config));
             bus.emit('local-ai', localAi);
             return sendJson(res, 200, { config, localAi });
@@ -454,7 +500,8 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             const offset = Math.max(0, Math.floor(Number(q.get('offset')) || 0));
             const kq = kho.timTin({
                 doanChat: chu('chat', 200), nguoiGui: chu('nguoi', 200), tuKhoa: chu('q', 200), tu, den,
-                chiKhan: q.get('khan') === '1', chiThuHoi: q.get('thuhoi') === '1', offset, gioiHan,
+                chiKhan: q.get('khan') === '1', chiThuHoi: q.get('thuhoi') === '1', chiAnh: q.get('anh') === '1',
+                offset, gioiHan,
                 thuTu: q.get('order') === 'old' ? 'cu_truoc' : 'moi_truoc', boQuaChat: loadConfig().camDoc
             });
             return sendJson(res, 200, kq);
@@ -513,6 +560,10 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             const baoGomRac = q.get('rac') === '1' || q.get('rac') === 'true' || chu('tt', 20) === 'rac';
             const kq = timFile({
                 tuKhoa: chu('q', 200), doanChat: chu('chat', 200), nguon: chu('nguon', 20), trangThai: chu('tt', 20),
+                loai: chu('loai', 20),
+                chiThuHoi: q.get('thuhoi') === '1' || q.get('thuhoi') === 'true',
+                chiUuTien: q.get('uutien') === '1' || q.get('uutien') === 'true',
+                sapXep: chu('sort', 20) === 'uu_tien' ? 'uu_tien' : 'moi',
                 baoGomRac,
                 offset, gioiHan, boQuaChat: loadConfig().camDoc
             });
@@ -520,18 +571,36 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         }
         if (method === 'POST' && route === '/api/files/mark-junk') {
             const { ma, laRac } = await readBody(req);
-            const id = Number(ma);
-            if (!Number.isInteger(id)) throw new HttpError(400, 'Mã file không hợp lệ');
-            const d = moKho();
-            if (laRac) {
-                d.prepare("UPDATE file SET trang_thai = 'rac', ly_do = 'Chủ nhân chuyển vào nhóm rác' WHERE id = ?").run(id);
-            } else {
-                d.prepare("UPDATE file SET trang_thai = 'cho', ly_do = 'Chủ nhân khôi phục từ nhóm rác' WHERE id = ?").run(id);
-            }
-            return sendJson(res, 200, { ok: true, ma: id, trangThai: laRac ? 'rac' : 'cho' });
+            const updated = datRacFile(ma, laRac !== false);
+            if (!updated) throw new HttpError(404, 'Không tìm thấy file');
+            const { chu, ...thongTin } = updated;
+            return sendJson(res, 200, { ok: true, ma: updated.ma, trangThai: updated.trangThai, file: thongTin });
+        }
+        if (method === 'POST' && route === '/api/files/trash/collect') {
+            const body = await readBody(req).catch(() => ({}));
+            const kieu = body.kieu === 'loi' ? 'loi' : 'khong_chu';
+            return sendJson(res, 200, { ok: true, ...gomKhongQuanTrongVaoRac({ kieu }), thongKe: thongKeFile() });
+        }
+        if (method === 'POST' && route === '/api/files/trash/restore-all') {
+            return sendJson(res, 200, { ok: true, ...khoiPhucTatCaRac(), thongKe: thongKeFile() });
+        }
+        if (method === 'POST' && route === '/api/files/trash/empty') {
+            return sendJson(res, 200, { ok: true, ...donSachMucRac(), thongKe: thongKeFile() });
         }
         if (method === 'POST' && route === '/api/files/rescan') {
             return sendJson(res, 200, await quetVaLap());
+        }
+        // Khu cách ly (src/cachly.js): file dễ chạy mã tải từ Zalo — chỉ ra Kho file khi Chủ nhân xác nhận
+        if (method === 'GET' && route === '/api/cach-ly') {
+            return sendJson(res, 200, danhSachCachLy());
+        }
+        const cachLyMatch = route.match(CACH_LY_PATH);
+        if (cachLyMatch && method === 'POST') {
+            const [, id, viec] = cachLyMatch;
+            if (viec === 'quet') return sendJson(res, 200, { muc: await quetLaiCachLy(id) });
+            if (viec === 'xoa') return sendJson(res, 200, { muc: xoaCachLy(id) });
+            const { chapNhanNghiNgo } = await readBody(req);
+            return sendJson(res, 200, await xacNhanCachLy(id, { chapNhanNghiNgo: chapNhanNghiNgo === true }));
         }
         // Bot tự đề xuất cách xếp file chưa xếp → thẻ chờ duyệt (Chủ nhân tích chọn rồi Duyệt); hoàn tác theo lô
         if (method === 'POST' && route === '/api/files/propose-sort') {
@@ -556,11 +625,31 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
                 const { chu, ...thongTin } = f;
                 return sendJson(res, 200, { file: { ...thongTin, xemTruoc: chu.slice(0, 5000) } });
             }
+            if (method === 'DELETE' && !viec) {
+                const del = xoaVinhVienFile(id);
+                if (!del) throw new HttpError(404, 'Không tìm thấy file');
+                return sendJson(res, 200, { ok: true, ...del, thongKe: thongKeFile() });
+            }
             // Ảnh trong Kho file (ảnh gửi kèm câu hỏi trợ lý, ảnh trong tin) — chỉ đuôi ảnh, đường dẫn đã kiểm trong data/
             if (method === 'GET' && viec === 'anh') {
-                const { file: fa, mime, b64 } = docAnhKho(id);
+                let anhData;
+                try {
+                    anhData = docAnhKho(id, { maxMB: 25 });
+                } catch (e) {
+                    if (e?.code === 'ENOENT') throw new HttpError(404, 'File ảnh không còn trên ổ đĩa');
+                    throw new HttpError(e?.status || 400, e.message);
+                }
+                const { file: fa, mime, b64 } = anhData;
                 const buf = Buffer.from(b64, 'base64');
-                res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=86400', 'Content-Disposition': `inline; filename="anh-${fa.ma}"` });
+                const download = url.searchParams.get('download') === '1';
+                const ext = String(fa.duoi || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
+                res.writeHead(200, {
+                    'Content-Type': mime,
+                    'Content-Length': buf.length,
+                    'X-Content-Type-Options': 'nosniff',
+                    'Cache-Control': 'private, max-age=86400',
+                    'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="anh-${fa.ma}.${ext}"`
+                });
                 return res.end(buf);
             }
             if (method === 'POST' && viec === 'reveal') {
@@ -570,6 +659,13 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             if (method === 'POST' && viec === 'reread') {
                 const { chu, ...thongTin } = docLai(id);
                 return sendJson(res, 200, { file: thongTin });
+            }
+            if (method === 'POST' && viec === 'priority') {
+                const body = await readBody(req).catch(() => ({}));
+                const muc = body.muc !== undefined ? Number(body.muc) : (f.uuTienThuCong >= 2 ? 0 : 2);
+                if (![-1, 0, 2].includes(muc)) throw new HttpError(400, 'Mức ưu tiên không hợp lệ (-1, 0, 2)');
+                const { chu, ...thongTin } = datUuTienFile(id, muc);
+                return sendJson(res, 200, { ok: true, file: thongTin });
             }
             if (method === 'POST' && viec === 'to-doc') {
                 if (!f.chu.trim()) throw new HttpError(400, 'File chưa có chữ để làm tài liệu');
@@ -766,6 +862,18 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             return sendJson(res, 200, { autostart: await datTuKhoiDong(bat) });
         }
 
+        // Trình duyệt của bot: Edge có bản vá đang chờ không + nút khởi động lại (src/khoidonglai.js)
+        if (method === 'GET' && route === '/api/trinh-duyet') {
+            return sendJson(res, 200, { edge: trangThaiEdge() });
+        }
+        if (method === 'POST' && route === '/api/trinh-duyet/khoi-dong-lai') {
+            try {
+                return sendJson(res, 202, yeuCauKhoiDongLai('bạn bấm trong giao diện'));
+            } catch (e) {
+                throw new HttpError(e.status || 409, e.message);
+            }
+        }
+
         // Ngày lễ & kỳ nghỉ trong năm theo vị trí người dùng
         if (method === 'GET' && route === '/api/holidays') {
             const q = url.searchParams;
@@ -788,6 +896,14 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             const ghiDe = body.ghiDe === true;
             const ketQua = dongBoNgayLeVaoLich({ nam, quocGia, tinhThanh, ghiDe, silent: false });
             return sendJson(res, 200, { ok: true, ketQua });
+        }
+
+        // Giám sát kết nối Internet (src/ketnoimang.js)
+        if (method === 'GET' && route === '/api/network') {
+            return sendJson(res, 200, { mang: layTrangThaiMang() });
+        }
+        if (method === 'POST' && route === '/api/network/check') {
+            return sendJson(res, 200, { mang: await kiemTraMangNgay({ buoc: true }) });
         }
 
         if (method === 'POST' && route === '/api/test-message') {

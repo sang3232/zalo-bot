@@ -78,8 +78,11 @@ const DEFAULT_CONFIG = {
         enabled: true, model: DEFAULT_MODEL, maxBuoc: 8, maxChiPhiMoiCau: 0.03, thoiGianToiDaGiay: 120,
         web: { enabled: true, engine: 'parallel', toiDaMoiNgay: 30, maxKetQua: 5, sandboxFallback: true }
     },
-    // Kho file (src/khofile.js): chỉ mục + tóm tắt file của bot (data/files, data/tai_lieu)
-    khoFile: { enabled: true, docAnhBangGLM: true, maxPerHour: 30, maxMB: 20 },
+    // Kho file (src/khofile.js): chỉ mục + tóm tắt file của bot (data/files, data/tai_lieu) + danh sách ưu tiên
+    khoFile: {
+        enabled: true, docAnhBangGLM: true, maxPerHour: 30, maxMB: 20,
+        uuTien: { doanChat: [], nguoiGui: [], tuKhoa: [], uuTienVip: true }
+    },
     // Bản tin sáng / tối (src/bantin.js)
     banTin: { enabled: true, sang: '07:00', toi: '21:30' },
     // "Cần bạn phản hồi": @nhắc tên mình, câu hỏi trong chat riêng chưa trả lời sau gioCho giờ
@@ -157,8 +160,8 @@ const DEFAULT_CONFIG = {
     localAi: {
         enabled: false,
         model: 'bonsai-2.5-27b',
-        binPath: 'D:\\llm\\prismml-b12232-cuda13.3\\llama-server.exe',
-        modelPath: 'D:\\llm\\models\\Ternary-Bonsai-2.5-27B-GGUF\\Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf',
+        binPath: '',
+        modelPath: '',
         mmprojPath: '',
         port: 18085,
         ctxSize: 32768,
@@ -233,7 +236,11 @@ function withDefaults(raw) {
             ...DEFAULT_CONFIG.troLy, ...(isObject(raw.troLy) ? raw.troLy : {}),
             web: { ...DEFAULT_CONFIG.troLy.web, ...(isObject(raw.troLy?.web) ? raw.troLy.web : {}) }
         },
-        khoFile: { ...DEFAULT_CONFIG.khoFile, ...(isObject(raw.khoFile) ? raw.khoFile : {}) },
+        khoFile: {
+            ...DEFAULT_CONFIG.khoFile,
+            ...(isObject(raw.khoFile) ? raw.khoFile : {}),
+            uuTien: { ...DEFAULT_CONFIG.khoFile.uuTien, ...(isObject(raw.khoFile?.uuTien) ? raw.khoFile.uuTien : {}) }
+        },
         banTin: { ...DEFAULT_CONFIG.banTin, ...(isObject(raw.banTin) ? raw.banTin : {}) },
         canPhanHoi: { ...DEFAULT_CONFIG.canPhanHoi, ...(isObject(raw.canPhanHoi) ? raw.canPhanHoi : {}) },
         theoDoi: Array.isArray(raw.theoDoi) ? raw.theoDoi.filter(isObject) : [],
@@ -447,6 +454,14 @@ export function saveConfig(patch) {
         if ('docAnhBangGLM' in kf) next.khoFile.docAnhBangGLM = bool(kf.docAnhBangGLM, 'Đọc ảnh bằng AI');
         if ('maxPerHour' in kf) next.khoFile.maxPerHour = int(kf.maxPerHour, 0, 500, 'Số file AI đọc tối đa mỗi giờ');
         if ('maxMB' in kf) next.khoFile.maxMB = int(kf.maxMB, 1, 200, 'Dung lượng file tối đa (MB)');
+        const ut = kf.uuTien;
+        if (isObject(ut)) {
+            next.khoFile.uuTien = { ...next.khoFile.uuTien };
+            if ('doanChat' in ut) next.khoFile.uuTien.doanChat = danhSachDoanChat(ut.doanChat, 'Đoạn chat ưu tiên cho file');
+            if ('nguoiGui' in ut) next.khoFile.uuTien.nguoiGui = list(ut.nguoiGui, 'Người gửi ưu tiên cho file');
+            if ('tuKhoa' in ut) next.khoFile.uuTien.tuKhoa = list(ut.tuKhoa, 'Từ khóa tên file ưu tiên');
+            if ('uuTienVip' in ut) next.khoFile.uuTien.uuTienVip = bool(ut.uuTienVip, 'Tự ưu tiên người gửi VIP & file tự thêm');
+        }
     }
     const tk = patch.tietKiem;
     if (isObject(tk)) {

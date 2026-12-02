@@ -54,7 +54,12 @@ export function xuLyThuHoi(ev, { now = Date.now() } = {}) {
     }
     const viec = [];
     for (const t of tin) {
-        try { danhDauTinLichSu({ doanChat: t.doanChat, noiDung: t.noiDung, guiLuc: t.guiLuc }, { thuHoi: now }); } catch { /* lịch sử chỉ để hiện */ }
+        try {
+            danhDauTinLichSu(
+                { doanChat: t.doanChat, noiDung: t.noiDung, guiLuc: t.guiLuc, maKho: t.ma, msgId: ev.msgId || '' },
+                { thuHoi: now, ...(t.anh?.length ? { anh: t.anh } : {}) }
+            );
+        } catch { /* lịch sử chỉ để hiện */ }
         for (const task of viecTuTin(t)) {
             if (viec.some(v => v.id === task.id)) continue;
             const dong = `⚠️ ${gio(now)}: ${t.nguoiGui || 'người gửi'} đã thu hồi tin gốc của việc này — xem lại còn đúng không.`;

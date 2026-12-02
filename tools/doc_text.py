@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Trích chữ từ file tài liệu cho bot Zalo (C:\\zalobot\\src\\docs.js gọi).
+"""Trích chữ từ file tài liệu cho bot Zalo (src/docs.js gọi).
 
 CHỈ ĐỌC dữ liệu bên trong file — không mở bằng Word/Excel, không chạy macro.
 Dùng:  python doc_text.py <file> [thư_mục_ảnh]

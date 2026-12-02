@@ -154,7 +154,9 @@ const ICONS = {
     arrow: ['M5 12h14', 'M13 6l6 6-6 6'],
     ban: ['c:12,12,9', 'M5.6 5.6l12.8 12.8'],
     child: ['M6 4v7a4 4 0 0 0 4 4h9', 'M15 11l4 4-4 4'],
-    video: ['r:3,6,13,12,2', 'M16 10.5l5-3v9l-5-3']
+    video: ['r:3,6,13,12,2', 'M16 10.5l5-3v9l-5-3'],
+    download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
+    star: ['M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 21l1.1-6.5L2.6 9.9l6.5-.9Z']
 };
 function ico(name, cls = '') {
     const svg = svgEl('svg', { class: cls ? `ico ${cls}` : 'ico', viewBox: '0 0 24 24', 'aria-hidden': 'true' });
@@ -202,6 +204,7 @@ const state = {
     localAi: null,
     aiUsage: null,
     duLieuMang: null,
+    mang: null,
     bot: null,
     tasks: [],
     messages: [],
@@ -344,11 +347,18 @@ function notifyNotice(notice) {
     const text = notice.body ? `${notice.title}: ${notice.body}` : notice.title;
     const tone = {
         reminder: 'warn', conflict: 'warn', cancelled: 'warn', 'need-file': 'info', merged: 'info', subtasks: 'ok', gap: 'warn', watch: 'warn', digest: 'ok', 'file-doc': 'ok',
-        'an-da-xem': 'warn', 'thu-hoi': 'warn', 'lua-dao': 'danger', 'giai-tan': 'warn', 'doc-bu': 'ok', 'on-thi': 'info', 'local-ai-catchup': 'ok'
+        'an-da-xem': 'warn', 'thu-hoi': 'warn', 'lua-dao': 'danger', 'giai-tan': 'warn', 'doc-bu': 'ok', 'on-thi': 'info', 'local-ai-catchup': 'ok',
+        'cach-ly': 'info', 'cach-ly-nguy': 'danger',
+        'mat-mang': 'danger', 'co-mang': 'ok',
+        'phien-zalo': 'danger', 'phien-zalo-on': 'ok', 'trinh-duyet': 'ok', 'trinh-duyet-cho': 'warn'
     }[notice.kind] || 'ok';
     const moThi = notice.kind === 'on-thi' && notice.onThi ? () => moBaiThi(notice.onThi, { lam: true }) : null;
-    toast(text, tone, isReminder || moThi || ['conflict', 'gap', 'watch', 'an-da-xem', 'thu-hoi', 'lua-dao', 'giai-tan'].includes(notice.kind) ? 20000 : 10000, { onClick: moThi });
+    const moCachLy = String(notice.kind).startsWith('cach-ly') ? () => showView('files') : null;
+    toast(text, tone, isReminder || moThi || ['conflict', 'gap', 'watch', 'an-da-xem', 'thu-hoi', 'lua-dao', 'giai-tan', 'cach-ly-nguy', 'phien-zalo', 'mat-mang', 'trinh-duyet-cho'].includes(notice.kind) ? 20000 : 10000, { onClick: moThi || moCachLy });
     if ((isReminder || moThi || notice.kind === 'watch') && prefs.get('uiSound', true)) playChime();
+    // Zalo bị đăng xuất / giao diện Zalo đổi / mất mạng: bot đang "mù" → kêu như tin khẩn
+    if ((notice.kind === 'phien-zalo' || notice.kind === 'mat-mang') && prefs.get('uiSound', true)) playAlarm();
+    if (String(notice.kind).startsWith('trinh-duyet')) loadTrinhDuyet();
     if (notice.kind === 'digest' && agent.loaded) loadSessions();
     if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
         try {
@@ -359,10 +369,17 @@ function notifyNotice(notice) {
 
 /* ================= Hiển thị: trạng thái ================= */
 function renderStatus() {
-    const [label, tone] = BOT_STATES[state.bot?.state] || ['Không rõ', 'muted'];
+    const mang = state.mang || state.bot?.mang || null;
+    let [label, tone] = BOT_STATES[state.bot?.state] || ['Không rõ', 'muted'];
+    let detail = state.bot?.detail || '';
+    if (state.bot?.state === 'running' && (mang?.trangThai === 'offline' || mang?.trangThai === 'zalo_down')) {
+        tone = mang.trangThai === 'offline' ? 'danger' : 'warn';
+        label = mang.trangThai === 'offline' ? 'Mất Internet (Zalo tạm ngưng)' : 'Mất kết nối tới Zalo';
+        detail = mang.lyDo || detail;
+    }
     $('#botDot').dataset.tone = tone;
     $('#botText').textContent = label;
-    $('#botText').title = state.bot?.detail || '';
+    $('#botText').title = detail;
 
     const ai = state.ai;
     const la = state.localAi;
@@ -425,6 +442,32 @@ function renderStatus() {
     if (domTextEl) {
         domTextEl.textContent = domLabel;
         domTextEl.title = dom?.canhBao || '';
+    }
+
+    // Trạng thái Internet / kết nối tới Zalo (src/ketnoimang.js)
+    let netTone = 'muted';
+    let netLabel = 'Internet: đang kiểm tra…';
+    if (mang?.trangThai === 'offline') {
+        netTone = 'danger';
+        netLabel = 'Internet: MẤT KẾT NỐI';
+    } else if (mang?.trangThai === 'zalo_down') {
+        netTone = 'warn';
+        netLabel = 'Internet: Có (Zalo lỗi)';
+    } else if (mang?.trangThai === 'online') {
+        netTone = 'ok';
+        netLabel = mang.doTreMs != null ? `Internet: ổn định (${mang.doTreMs} ms)` : 'Internet: ổn định';
+    }
+    const netDotEl = $('#netDot');
+    if (netDotEl) netDotEl.dataset.tone = netTone;
+    const netTextEl = $('#netText');
+    if (netTextEl) {
+        netTextEl.textContent = netLabel;
+        netTextEl.title = [
+            mang?.lyDo,
+            mang?.matTuLuc ? `Mất từ: ${formatTime(mang.matTuLuc)}` : '',
+            mang?.kiemTraCuoi ? `Kiểm tra lúc: ${formatTime(mang.kiemTraCuoi)}` : '',
+            mang?.chiTiet ? `Chi tiết: ${mang.chiTiet}` : ''
+        ].filter(Boolean).join(' · ');
     }
 
     const pill = $('#keyPill');
@@ -519,6 +562,32 @@ function renderBanner() {
             domBanner.hidden = true;
         }
     }
+
+    // Banner cảnh báo mất Internet / không kết nối được tới Zalo
+    const netBanner = $('#netBanner');
+    if (netBanner) {
+        const mang = state.mang || state.bot?.mang || null;
+        if (mang?.trangThai === 'offline' || mang?.trangThai === 'zalo_down') {
+            netBanner.hidden = false;
+            netBanner.dataset.tone = mang.trangThai === 'offline' ? 'danger' : 'warn';
+            const titleEl = $('#netBannerTitle');
+            const descEl = $('#netBannerDesc');
+            if (titleEl) {
+                titleEl.textContent = mang.trangThai === 'offline'
+                    ? 'Mất kết nối Internet — Zalo Web không nhận được tin nhắn mới'
+                    : 'Máy có Internet nhưng không kết nối được tới Zalo';
+            }
+            if (descEl) {
+                const tu = mang.matTuLuc ? `Mất từ ${formatTime(mang.matTuLuc)}. ` : '';
+                const duoi = mang.trangThai === 'offline'
+                    ? 'Sau khi có mạng lại, bot sẽ tự kiểm tra và đọc bù tin bị lỡ.'
+                    : 'Có thể máy chủ Zalo hoặc đường truyền tới Zalo đang gián đoạn.';
+                descEl.textContent = `${tu}${duoi}${mang.chiTiet ? ` (${mang.chiTiet})` : ''}`;
+            }
+        } else {
+            netBanner.hidden = true;
+        }
+    }
 }
 
 function setConnection(ok) {
@@ -556,6 +625,63 @@ function replyQuote(tl) {
         : h('div', { class: 'reply-quote', title: 'Tin gốc chưa có trong kho (bot chưa thấy tin đó)' }, ...noiDung);
 }
 
+const ANH_DUOI_RE = /^(png|jpe?g|webp|gif|bmp)$/i;
+const RE_TIN_ANH_TEXT = /^\[?(?:\d+\s+)?(?:hình ảnh|hinh anh|ảnh|anh|image|photo)\]?$/i;
+
+function imageGallery(anhList, meta = {}) {
+    if (!Array.isArray(anhList) || !anhList.length) return null;
+    const items = anhList.map((a, idx) => ({
+        ma: a.ma,
+        url: a.url || `/api/files/${a.ma}/anh`,
+        ten: a.ten || `Ảnh #${a.ma || idx + 1}`,
+        kichThuoc: Number(a.kichThuoc) || 0,
+        tomTat: a.tomTat || '',
+        sender: meta.sender || '',
+        chat: meta.chat || '',
+        luc: meta.luc || null,
+        recalledAt: meta.recalledAt || null,
+        maKho: meta.maKho || null
+    }));
+    const wrap = h('div', { class: `msg-gallery${meta.compact ? ' is-compact' : ''}` });
+    items.forEach((item, idx) => {
+        const img = h('img', { src: item.url, alt: item.ten, loading: 'lazy' });
+        img.addEventListener('error', () => {
+            btn.classList.add('is-broken');
+            img.replaceWith(h('span', { class: 'msg-img-broken' }, ico('image'), 'Không đọc được ảnh'));
+        }, { once: true });
+        const btn = h('button', {
+            type: 'button',
+            class: `msg-img-btn${item.recalledAt ? ' is-recalled' : ''}`,
+            title: item.recalledAt
+                ? `${item.ten} (đã thu hồi lúc ${formatTime(item.recalledAt)} — bấm để phóng to)`
+                : `${item.ten} — bấm để phóng to`
+        },
+            img,
+            item.recalledAt ? h('span', { class: 'msg-img-tag' }, '↩️ Đã thu hồi') : null);
+        btn.addEventListener('click', () => openImageModal(items, idx));
+        wrap.append(btn);
+    });
+    return wrap;
+}
+
+function messageMedia(m, { compact = false } = {}) {
+    const recalledAt = m.thuHoi || m.thuHoiLuc || null;
+    const sender = m.nguoiGui || m.sender || '';
+    const chat = m.doanChat || m.groupName || m.sender || '';
+    const luc = m.guiLuc || m.luc || m.at || null;
+    const maKho = m.maKho || m.ma || null;
+    if (Array.isArray(m.anh) && m.anh.length) {
+        return imageGallery(m.anh, { sender, chat, luc, recalledAt, maKho, compact });
+    }
+    const text = String(m.noiDung ?? m.content ?? '').trim();
+    const laTinAnh = Number(m.soAnh) > 0 || RE_TIN_ANH_TEXT.test(text);
+    if (!laTinAnh) return null;
+    if (recalledAt) {
+        return h('p', { class: 'msg-img-missing is-recalled' }, ico('image'), 'Tin có ảnh đã bị thu hồi trước khi bot kịp lưu ảnh gốc.');
+    }
+    return h('p', { class: 'msg-img-missing' }, ico('image'), 'Ảnh chưa lưu được (Zalo chỉ cho đọc ảnh khi đoạn chat từng mở hoặc bật Tự mở chat).');
+}
+
 function messageItem(msg) {
     return h('li', { class: `feed-item${msg.urgent ? ' is-urgent' : ''}`, title: msg.reason || '' },
         h('div', { class: 'feed-meta' },
@@ -573,6 +699,7 @@ function messageItem(msg) {
                 : h('span', { class: 'badge', title: 'Zalo cắt dòng xem trước — bot chưa lấy được bản đủ (Cài đặt → Đọc đủ tin bị cắt, hoặc Đọc bù khoảng này)' }, ico('scissors'), 'Bị cắt'))),
         replyQuote(msg.traLoi),
         h('p', { class: `feed-text${msg.thuHoi ? ' is-recalled' : ''}` }, msg.content),
+        messageMedia(msg),
         msg.luaDao && h('p', { class: 'feed-reason' }, msg.luaDao),
         msg.urgent && msg.reason && h('p', { class: 'feed-reason' }, msg.reason));
 }
@@ -652,6 +779,7 @@ function renderOverview() {
     const mode = state.ovMsgMode || 'all';
     const filtered = state.messages.filter(m => {
         if (mode === 'urgent' && !m.urgent) return false;
+        if (mode === 'image' && !((Array.isArray(m.anh) && m.anh.length) || Number(m.soAnh) > 0 || RE_TIN_ANH_TEXT.test(String(m.content || '').trim()))) return false;
         if (mode === 'recalled' && !m.thuHoi) return false;
         if (!q) return true;
         const hay = normText(`${m.sender || ''} ${m.groupName || ''} ${m.content || ''} ${m.reason || ''}`);
@@ -1681,6 +1809,20 @@ function stepsView(buoc) {
         h('ol', {}, buoc.map(b => h('li', { class: b.ok ? null : 'is-bad' }, b.moTa || b.lenh, b.tomTat ? h('span', { class: 'step-note' }, b.tomTat) : null))));
 }
 
+function thoughtBox(nghi, { active = false, open = false, giay = 0, localAi = false, onToggle = null } = {}) {
+    const label = active
+        ? `${localAi ? 'Bonsai đang suy nghĩ' : 'Đang suy nghĩ'}…${giay > 0 ? ` ${giay.toFixed(1)}s` : ''}`
+        : `Đã suy nghĩ${giay > 0 ? ` · ${giay.toFixed(1)}s` : ''}`;
+    const pre = h('pre', { class: 'thought-body' }, nghi);
+    const box = h('details', { class: `thought${active ? ' is-live' : ''}`, open: !!open },
+        h('summary', {},
+            active ? h('span', { class: 'thought-pulse', 'aria-hidden': 'true' }) : ico('sparkles'),
+            h('span', {}, label)),
+        pre);
+    if (onToggle) box.addEventListener('toggle', () => onToggle(box.open));
+    return box;
+}
+
 function actionDetails(a) {
     const t = a.thamSo || {};
     const rows = [];
@@ -1760,6 +1902,7 @@ function turnView(luot) {
         h('article', { class: 'turn-a' },
             turnHead(banTin ? 'Bản tin' : 'Trợ lý', banTin ? 'news' : 'sparkles', meta),
             luot.buoc?.length ? stepsView(luot.buoc) : null,
+            luot.nghi ? thoughtBox(luot.nghi, { giay: Number(luot.nghiGiay) || 0 }) : null,
             answer,
             acts.length ? h('ul', { class: 'action-list' }, acts.map(actionCard)) : null,
             nums.size ? h('details', { class: 'sources' },
@@ -1793,15 +1936,119 @@ function anhTrongCauHoi(ds) {
 // Chữ đang chạy: mã nguồn chưa xác minh được → hiện dấu chấm mờ, xong mới thành nút
 const citeCho = () => h('span', { class: 'cite-wait', title: 'Nguồn — hiện khi trả lời xong' }, '·');
 
-function askingView(a) {
-    return h('div', { class: 'turn' },
-        h('div', { class: 'turn-q' }, anhTrongCauHoi(a.anh), a.hoi),
-        h('article', { class: `turn-a${a.chu ? ' is-streaming' : ' is-thinking'}` },
-            turnHead('Trợ lý', 'sparkles'),
-            a.buoc.length ? h('ul', { class: 'live-steps' }, a.buoc.map(b => h('li', { class: b.ok ? null : 'is-bad' }, ico(b.ok ? 'check' : 'alert'), b.moTa || b.lenh))) : null,
-            a.chu
-                ? h('div', { class: 'answer' }, richText(a.chu, citeCho))
-                : h('span', { class: 'thinking' }, h('i'), h('i'), h('i'), a.dung ? ' Đang dừng…' : a.buoc.length ? ' Đang tra tiếp…' : a.anh?.length ? ' Đang xem ảnh và đọc câu hỏi…' : ' Đang đọc câu hỏi…')));
+function tinhGiayNghi(a) {
+    const tongMs = a.nghiMs + (a.nghiTuLuc ? Math.max(0, Date.now() - a.nghiTuLuc) : 0);
+    return tongMs / 1000;
+}
+
+function createAskingDom(a) {
+    const qImgWrap = anhTrongCauHoi(a.anh);
+    const liveSteps = h('ul', { class: 'live-steps', hidden: true });
+    const thoughtPulse = h('span', { class: 'thought-pulse', 'aria-hidden': 'true' });
+    const thoughtSpark = ico('sparkles');
+    thoughtSpark.style.display = 'none';
+    const thoughtLabel = h('span', {});
+    const thoughtPre = h('pre', { class: 'thought-body' });
+    const thoughtBoxEl = h('details', { class: 'thought', hidden: true, open: !!a.moNghi },
+        h('summary', {}, thoughtPulse, thoughtSpark, thoughtLabel),
+        thoughtPre);
+    thoughtBoxEl.addEventListener('toggle', () => { a.moNghi = thoughtBoxEl.open; });
+
+    const answerEl = h('div', { class: 'answer', hidden: true });
+    const thinkingText = document.createTextNode('');
+    const thinkingEl = h('span', { class: 'thinking' }, h('i'), h('i'), h('i'), thinkingText);
+
+    const article = h('article', { class: 'turn-a is-thinking' },
+        turnHead('Trợ lý', 'sparkles'),
+        liveSteps,
+        thoughtBoxEl,
+        answerEl,
+        thinkingEl);
+    const root = h('div', { class: 'turn' },
+        h('div', { class: 'turn-q' }, qImgWrap, a.hoi),
+        article);
+
+    return {
+        root, article, liveSteps, thoughtBoxEl, thoughtPulse, thoughtSpark,
+        thoughtLabel, thoughtPre, answerEl, thinkingEl, thinkingText,
+        stepsKey: '', nghiLen: -1, lastNghi: '', chuRendered: null, lastLabel: '', lastStatus: ''
+    };
+}
+
+function updateAskingDom(a) {
+    const ui = a._ui || (a._ui = createAskingDom(a));
+    const dangNghi = !a.chu && !a.dangChay && !a.dung;
+    const giayNghi = tinhGiayNghi(a);
+
+    ui.article.className = `turn-a${a.chu ? ' is-streaming' : ' is-thinking'}`;
+
+    const stepsKey = `${a.buoc.length}|${a.dangChay?.lenh || ''}|${a.dangChay?.moTa || ''}`;
+    if (stepsKey !== ui.stepsKey) {
+        ui.stepsKey = stepsKey;
+        ui.liveSteps.hidden = !a.buoc.length && !a.dangChay;
+        ui.liveSteps.replaceChildren(
+            ...a.buoc.map(b => h('li', { class: b.ok ? null : 'is-bad' }, ico(b.ok ? 'check' : 'alert'), b.moTa || b.lenh)),
+            ...(a.dangChay ? [h('li', { class: 'is-running' }, h('span', { class: 'step-spin', 'aria-hidden': 'true' }), a.dangChay.moTa || a.dangChay.lenh)] : [])
+        );
+    }
+
+    if (a.nghi) {
+        ui.thoughtBoxEl.hidden = false;
+        ui.thoughtBoxEl.classList.toggle('is-live', dangNghi);
+        ui.thoughtPulse.style.display = dangNghi ? '' : 'none';
+        ui.thoughtSpark.style.display = dangNghi ? 'none' : '';
+        const label = dangNghi
+            ? `${a.localAi ? 'Bonsai đang suy nghĩ' : 'Đang suy nghĩ'}…${giayNghi >= 0.1 ? ` ${giayNghi.toFixed(1)}s` : ''}`
+            : `Đã suy nghĩ${giayNghi > 0 ? ` · ${giayNghi.toFixed(1)}s` : ''}`;
+        if (label !== ui.lastLabel) {
+            ui.lastLabel = label;
+            ui.thoughtLabel.textContent = label;
+        }
+        if (a.nghi !== ui.lastNghi) {
+            const pre = ui.thoughtPre;
+            const ganCuoi = !a.moNghi || (pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48);
+            if (ui.nghiLen > 0 && a.nghi.length > ui.nghiLen && a.nghi.startsWith(ui.lastNghi)) {
+                pre.append(a.nghi.slice(ui.nghiLen));
+            } else {
+                pre.textContent = a.nghi;
+            }
+            ui.nghiLen = a.nghi.length;
+            ui.lastNghi = a.nghi;
+            if (dangNghi && a.moNghi && ganCuoi) pre.scrollTop = pre.scrollHeight;
+        }
+    } else {
+        ui.thoughtBoxEl.hidden = true;
+    }
+
+    if (a.chu) {
+        ui.answerEl.hidden = false;
+        ui.thinkingEl.hidden = true;
+        if (a.chu !== ui.chuRendered) {
+            ui.chuRendered = a.chu;
+            ui.answerEl.replaceChildren(...richText(a.chu, citeCho));
+        }
+    } else {
+        ui.answerEl.hidden = true;
+        const hienStatus = !a.nghi || !dangNghi;
+        ui.thinkingEl.hidden = !hienStatus;
+        if (hienStatus) {
+            const giayTxt = giayNghi >= 0.5 ? ` (${giayNghi.toFixed(1)}s)` : '';
+            const status = a.dung
+                ? ' Đang dừng…'
+                : a.dangChay
+                    ? ' Đang thực hiện lệnh tra cứu…'
+                    : a.buoc.length
+                        ? `${a.localAi ? ' Bonsai' : ''} đang tổng hợp & suy nghĩ tiếp…${giayTxt}`
+                        : a.anh?.length
+                            ? ` Đang xem ảnh & suy nghĩ…${giayTxt}`
+                            : `${a.localAi ? ' Bonsai đang suy nghĩ…' : ' Đang suy nghĩ…'}${giayTxt}`;
+            if (status !== ui.lastStatus) {
+                ui.lastStatus = status;
+                ui.thinkingText.nodeValue = status;
+            }
+        }
+    }
+    return ui.root;
 }
 
 function renderAgentLog({ scroll = false } = {}) {
@@ -1809,8 +2056,13 @@ function renderAgentLog({ scroll = false } = {}) {
     const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     const luot = agent.session?.luot || [];
     const a = agent.asking && agent.asking.phien === agent.sessionId ? agent.asking : null;
+    if (a && a._ui && a._ui.root.parentNode === log && log.children.length === luot.length + 1) {
+        updateAskingDom(a);
+        if (scroll || nearBottom) log.scrollTop = log.scrollHeight;
+        return;
+    }
     const items = luot.map(turnView);
-    if (a) items.push(askingView(a));
+    if (a) items.push(updateAskingDom(a));
     if (!items.length) {
         items.push(h('div', { class: 'agent-empty' },
             h('span', { class: 'agent-empty-icon', 'aria-hidden': 'true' }, ico('sparkles')),
@@ -1989,9 +2241,31 @@ async function askAgent(question) {
     box.value = '';
     agent.anhCho = [];
     renderAnhCho();
-    agent.asking = { phien: agent.sessionId, hoi, buoc: [], chu: '', anh };
+    const batDauHoi = Date.now();
+    agent.asking = {
+        phien: agent.sessionId,
+        hoi,
+        buoc: [],
+        chu: '',
+        nghi: '',
+        nghiBatDau: batDauHoi,
+        nghiMs: 0,
+        nghiTuLuc: batDauHoi,
+        moNghi: false,
+        trangThai: 'suy_nghi',
+        localAi: !!state.localAi?.enabled && state.localAi?.canRun !== false,
+        dangChay: null,
+        anh
+    };
     setAskBusy(true);
     renderAgent({ scroll: true });
+    const demNghiTimer = setInterval(() => {
+        const cur = agent.asking;
+        if (!cur || cur.chu || cur.dung) return;
+        if (cur.phien === agent.sessionId && cur._ui && cur._ui.root.parentNode === $('#agentLog')) {
+            updateAskingDom(cur);
+        }
+    }, 200);
     try {
         const kq = await api('POST', '/api/agent/ask', {
             cau_hoi: hoi, ...(agent.sessionId ? { phien: agent.sessionId } : {}),
@@ -2009,6 +2283,7 @@ async function askAgent(question) {
         renderAgent();
         toast(err.message, 'danger', 8000);
     } finally {
+        clearInterval(demNghiTimer);
         setAskBusy(false);
     }
 }
@@ -2464,6 +2739,7 @@ function storedMessageItem(t) {
             t.nguon && t.nguon !== 'zalo' ? (t.nguon === 'doc_bu' ? badge('Đọc bù', '', 'inbox') : badge(t.nguon === 'log' ? 'Nạp từ log' : 'Nạp từ lịch sử')) : null),
         replyQuote(t.traLoi),
         h('p', { class: `feed-text${t.thuHoiLuc ? ' is-recalled' : ''}` }, t.noiDung),
+        messageMedia(t),
         t.luaDao ? h('p', { class: 'feed-reason' }, t.luaDao) : null,
         h('div', { class: 'feed-actions' },
             h('button', { type: 'button', class: 'link-btn', dataset: { source: `T:${t.ma}` } }, 'Xem ngữ cảnh'),
@@ -2485,6 +2761,7 @@ async function searchMessages(form, resetPage = false) {
     }
     if (field(form, 'order').value === 'old') p.set('order', 'old');
     if (field(form, 'khan').checked) p.set('khan', '1');
+    if (field(form, 'anh')?.checked) p.set('anh', '1');
     if (field(form, 'thuhoi').checked) p.set('thuhoi', '1');
     p.set('limit', String(limit));
     p.set('offset', String(offset));
@@ -2523,6 +2800,95 @@ async function searchMessages(form, resetPage = false) {
     }
 }
 
+/* ----- Phóng to ảnh (Lightbox) ----- */
+const lightbox = { items: [], index: 0 };
+
+function renderImageModal() {
+    const cur = lightbox.items[lightbox.index];
+    if (!cur) return;
+    const img = $('#imageModalImg');
+    img.src = cur.url;
+    img.alt = cur.ten || 'Ảnh';
+    $('#imageModalTitle').textContent = cur.ten || `Ảnh #${cur.ma || lightbox.index + 1}`;
+    const recEl = $('#imageModalRecalled');
+    recEl.hidden = !cur.recalledAt;
+    if (cur.recalledAt) {
+        recEl.title = `Người gửi thu hồi lúc ${formatTime(cur.recalledAt)} — ảnh vẫn được bot giữ lại`;
+    }
+    const subParts = [
+        cur.sender,
+        cur.chat && cur.chat !== cur.sender ? cur.chat : '',
+        cur.luc ? formatTime(cur.luc) : '',
+        cur.kichThuoc ? formatSize(cur.kichThuoc) : ''
+    ].filter(Boolean);
+    $('#imageModalSub').textContent = subParts.join(' · ');
+
+    const dl = $('#imageModalDownload');
+    dl.href = `${cur.url}${cur.url.includes('?') ? '&' : '?'}download=1`;
+    dl.setAttribute('download', cur.ten || `anh-${cur.ma || 'zalo'}`);
+
+    const multi = lightbox.items.length > 1;
+    $('#imageModalPrev').hidden = !multi;
+    $('#imageModalNext').hidden = !multi;
+    $('#imageModalPrev').disabled = lightbox.index <= 0;
+    $('#imageModalNext').disabled = lightbox.index >= lightbox.items.length - 1;
+    $('#imageModalIndex').textContent = multi ? `${lightbox.index + 1} / ${lightbox.items.length}` : '';
+
+    const note = $('#imageModalNote');
+    note.hidden = !cur.tomTat;
+    note.textContent = cur.tomTat || '';
+}
+
+function openImageModal(items, index = 0) {
+    const ds = Array.isArray(items) ? items.filter(x => x && x.url) : [];
+    if (!ds.length) return;
+    lightbox.items = ds;
+    lightbox.index = Math.max(0, Math.min(Number(index) || 0, ds.length - 1));
+    renderImageModal();
+    $('#imageModal').hidden = false;
+}
+
+function closeImageModal() {
+    const modal = $('#imageModal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    $('#imageModalImg').src = '';
+    lightbox.items = [];
+    lightbox.index = 0;
+}
+
+function stepImageModal(delta) {
+    if (!lightbox.items.length) return;
+    const next = Math.max(0, Math.min(lightbox.index + delta, lightbox.items.length - 1));
+    if (next === lightbox.index) return;
+    lightbox.index = next;
+    renderImageModal();
+}
+
+function bindImageModalEvents() {
+    $('#imageModalClose')?.addEventListener('click', closeImageModal);
+    $('#imageModalBackdrop')?.addEventListener('click', closeImageModal);
+    $('#imageModalPrev')?.addEventListener('click', () => stepImageModal(-1));
+    $('#imageModalNext')?.addEventListener('click', () => stepImageModal(1));
+    $('#imageModalAsk')?.addEventListener('click', () => {
+        const cur = lightbox.items[lightbox.index];
+        if (!cur) return;
+        closeImageModal();
+        showView('agent');
+        setAgentTab('chat');
+        const box = field($('#agentForm'), 'q');
+        box.value = `Hãy xem và tóm tắt nội dung ảnh [F:${cur.ma}]${cur.chat ? ` trong "${cur.chat}"` : ''}${cur.recalledAt ? ' (tin gốc đã bị thu hồi)' : ''}.`;
+        box.focus();
+    });
+    document.addEventListener('keydown', (e) => {
+        const modal = $('#imageModal');
+        if (!modal || modal.hidden) return;
+        if (e.key === 'Escape') { e.stopImmediatePropagation(); closeImageModal(); }
+        else if (e.key === 'ArrowLeft') stepImageModal(-1);
+        else if (e.key === 'ArrowRight') stepImageModal(1);
+    });
+}
+
 /* ----- Ngăn xem nguồn ----- */
 function closeSource() {
     $('#sourceDrawer').hidden = true;
@@ -2544,9 +2910,11 @@ async function openSource(code) {
                     h('span', { class: 'feed-time' }, formatTime(t.luc)),
                     h('strong', {}, t.nguoiGui || '?'),
                     t.khan ? badge('Khẩn', 'tone-danger') : null,
-                    t.fileTen ? badge(t.fileTen, '', 'clip') : null),
+                    t.fileTen ? badge(t.fileTen, '', 'clip') : null,
+                    t.thuHoiLuc ? h('span', { class: 'badge tone-warn', title: `Người gửi thu hồi lúc ${formatTime(t.thuHoiLuc)}` }, ico('undo'), 'Đã thu hồi') : null),
                 replyQuote(t.traLoi),          // bấm → mở ngữ cảnh quanh tin gốc
-                h('p', {}, t.noiDung));
+                h('p', { class: t.thuHoiLuc ? 'is-recalled' : '' }, t.noiDung),
+                messageMedia(t, { compact: true }));
             // Tin trả lời tin đang xem mà nằm ngoài khoảng ±10 tin
             const xa = (q.traLoi || []).filter(t => ![...q.truoc, q.goc, ...q.sau].some(x => x.ma === t.ma));
             body.replaceChildren(...[
@@ -2567,8 +2935,10 @@ async function openSource(code) {
                 h('div', {}, h('button', { type: 'button', class: 'btn', dataset: { gotoTask: task.title } }, 'Mở trong trang Công việc')));
         } else if (r.loai === 'file') {
             const f = r.file;
+            const thumb = ANH_DUOI_RE.test(f.duoi || '') ? imageGallery([{ ma: f.ma, ten: f.ten, duoi: f.duoi, kichThuoc: f.kichThuoc, tomTat: f.tomTat, url: `/api/files/${f.ma}/anh` }], { sender: f.nguoiGui, chat: f.doanChat, luc: f.nhanLuc, recalledAt: f.thuHoiLuc || null }) : null;
             body.replaceChildren(
                 h('ul', { class: 'doc-list' }, (() => { const it = fileItem(f); it.querySelector('details')?.remove(); return it; })()),
+                thumb,
                 f.xemTruoc ? h('pre', { class: 'doc-preview tall' }, `${f.xemTruoc}${f.soKyTu > f.xemTruoc.length ? '\n…' : ''}`) : h('p', { class: 'muted small' }, f.lyDo || 'File chưa có chữ'),
                 h('div', {}, h('button', { type: 'button', class: 'btn', dataset: { gotoFile: f.ten } }, 'Mở trang Kho file')));
         } else if (r.loai === 'tai_lieu') {
@@ -2811,6 +3181,25 @@ async function loadAutostart() {
     }
 }
 
+// Trình duyệt Edge của bot: bản vá đang chờ (src/khoidonglai.js)
+function renderTrinhDuyet(edge) {
+    const el = $('#browserUpdState');
+    if (!el) return;
+    el.textContent = !edge?.coEdge ? 'Bot không dùng Edge cài trên máy (hoặc không đọc được thư mục Edge).'
+        : edge.choCapNhat ? `Edge đã tải bản ${edge.banMoiNhat || 'mới'} nhưng chưa thay được — đóng hết cửa sổ Edge rồi bấm nút dưới.`
+            : `Edge đang ở bản mới nhất đã tải (${edge.banMoiNhat || '?'}).`;
+    el.dataset.tone = edge?.choCapNhat ? 'warn' : '';
+}
+
+async function loadTrinhDuyet() {
+    try {
+        renderTrinhDuyet((await api('GET', '/api/trinh-duyet')).edge);
+    } catch (err) {
+        const el = $('#browserUpdState');
+        if (el) el.textContent = err.message;
+    }
+}
+
 function bindSettingsExtras() {
     $('#blockForm').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -2880,6 +3269,18 @@ function bindSettingsExtras() {
             renderDocBu();
         }
     });
+    $('#browserRestartBtn')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+            await api('POST', '/api/trinh-duyet/khoi-dong-lai', {});
+            toast('Đang khởi động lại trình duyệt của bot (khoảng 15 giây)…', 'info');
+        } catch (err) {
+            toast(err.message, 'danger', 6000);
+        } finally {
+            setTimeout(() => { btn.disabled = false; }, 15000);
+        }
+    });
     $('#autostartToggle').addEventListener('change', async (e) => {
         const box = e.currentTarget;
         const want = box.checked;
@@ -2930,12 +3331,14 @@ function onViewShown(name) {
     }
     if (name === 'settings') {
         loadAutostart();
+        loadTrinhDuyet();
         loadChats();
         // mục lục Cài đặt: dò lại mục đang đọc khi vừa mở trang
         requestAnimationFrame(() => window.dispatchEvent(new Event('scroll')));
     }
     if (name === 'files') {
         loadFiles();
+        loadQuarantine();
         loadChats();
     }
     if (name === 'onthi') taiOnThi();
@@ -3562,7 +3965,7 @@ function bindOnThiEvents() {
 }
 
 /* ================= Kho file ================= */
-const files = { list: [], tong: 0, page: 1, limit: 30, thongKe: null, loaded: false, timer: null, open: new Set(), daLam: new Map() };
+const files = { tab: 'main', list: [], tong: 0, page: 1, limit: 30, thongKe: null, loaded: false, timer: null, open: new Set(), daLam: new Map() };
 const FILE_SOURCE = { zalo: ['Tải từ Zalo', 'inbox'], anh_zalo: ['Ảnh trong tin', 'image'], tha_tay: ['Thả vào hộp file', 'upload'], tai_lieu: ['Tài liệu', 'book'], quet: ['Có sẵn', 'folder'] };
 const FILE_STATE = { cho: ['Đang chờ đọc', 'tone-warn'], cho_ai: ['Chờ lượt AI', 'tone-warn'], khong_chu: ['Không có chữ', ''], bo_qua: ['Không đọc', ''], rac: ['Rác / Meme', 'tone-warn'], loi: ['Đọc lỗi', 'tone-danger'] };
 // Ô loại file: màu theo loại (PDF đỏ, Word xanh, Excel lục, PowerPoint cam, ảnh tím) — luôn kèm hình, không chỉ màu
@@ -3582,26 +3985,62 @@ function fileItem(f) {
     const [stLabel, stTone] = FILE_STATE[f.trangThai] || [];
     const [srcLabel, srcIcon] = FILE_SOURCE[f.nguon] || [f.nguon, null];
     const rac = f.trangThai === 'rac';
+    const laAnh = ANH_DUOI_RE.test(f.duoi || '');
+    let thumb = null;
+    if (laAnh) {
+        const imgEl = h('img', { src: `/api/files/${f.ma}/anh`, alt: f.ten, loading: 'lazy' });
+        const thumbBtn = h('button', {
+            type: 'button',
+            class: `file-thumb${f.thuHoiLuc ? ' is-recalled' : ''}`,
+            title: f.thuHoiLuc ? `${f.ten} (tin gốc đã thu hồi — bấm để xem)` : `Xem ảnh ${f.ten}`
+        },
+            imgEl,
+            f.thuHoiLuc ? h('span', { class: 'msg-img-tag' }, '↩️ Đã thu hồi') : null);
+        imgEl.addEventListener('error', () => {
+            thumbBtn.classList.add('is-broken');
+            imgEl.replaceWith(h('span', { class: 'msg-img-broken' }, ico('image'), 'Không đọc được ảnh'));
+        }, { once: true });
+        thumbBtn.addEventListener('click', () => {
+            const dsAnh = (files.list || []).filter(x => ANH_DUOI_RE.test(x.duoi || ''));
+            const list = dsAnh.some(x => x.ma === f.ma) ? dsAnh : [f];
+            const idx = Math.max(0, list.findIndex(x => x.ma === f.ma));
+            openImageModal(list.map(x => ({
+                ma: x.ma, url: `/api/files/${x.ma}/anh`, ten: x.ten, kichThuoc: x.kichThuoc,
+                tomTat: x.tomTat || '', sender: x.nguoiGui || '', chat: x.doanChat || '',
+                luc: x.nhanLuc || null, recalledAt: x.thuHoiLuc || null
+            })), idx);
+        });
+        thumb = h('div', { class: 'file-thumb-wrap' }, thumbBtn);
+    }
     const details = h('details', { dataset: { fileText: f.ma } }, h('summary', {}, `Xem chữ trích (${Number(f.soKyTu || 0).toLocaleString('vi-VN')} ký tự)`), h('pre', { class: 'doc-preview tall' }, 'Đang tải…'));
     details.open = files.open.has(f.ma);
-    return h('li', { class: 'doc-item file-item' },
+    const uu = Number(f.uuTien) || 0;
+    const thuCong = Number(f.uuTienThuCong) || 0;
+    return h('li', { class: `doc-item file-item${uu > 0 ? ' is-priority' : ''}${rac ? ' is-junk' : ''}` },
         h('div', { class: 'doc-head' },
             h('strong', { class: 'file-title', title: f.duong }, fileType(f.duoi), h('span', {}, f.ten)),
             h('div', { class: 'task-actions' },
-                iconBtn('sparkles', 'Hỏi trợ lý về file này', { fileAct: 'ask', id: f.ma, ten: f.ten }),
-                f.soKyTu ? iconBtn('filePlus', 'Thêm làm tài liệu cho AI', { fileAct: 'doc', id: f.ma }) : null,
+                !rac ? iconBtn('star', thuCong >= 2 ? 'Bỏ ghim ưu tiên file này' : 'Ghim ưu tiên đọc file này trước', { fileAct: 'priority', id: f.ma, next: thuCong >= 2 ? '0' : '2' }, { cls: thuCong >= 2 ? 'is-priority' : '' }) : null,
+                !rac ? iconBtn('clock', thuCong < 0 ? 'Bỏ đánh dấu đọc sau' : 'Chuyển xuống đọc sau', { fileAct: 'priority', id: f.ma, next: thuCong < 0 ? '0' : '-1' }, { cls: thuCong < 0 ? 'is-deferred' : '' }) : null,
+                !rac ? iconBtn('sparkles', 'Hỏi trợ lý về file này', { fileAct: 'ask', id: f.ma, ten: f.ten }) : null,
+                !rac && f.soKyTu ? iconBtn('filePlus', 'Thêm làm tài liệu cho AI', { fileAct: 'doc', id: f.ma }) : null,
                 iconBtn('folder', 'Mở thư mục chứa file', { fileAct: 'reveal', id: f.ma }, { title: 'Mở thư mục chứa file (Explorer)' }),
-                iconBtn(rac ? 'undo' : 'trash', rac ? 'Khôi phục file khỏi nhóm rác' : 'Chuyển vào nhóm rác / meme', { fileAct: 'toggle-junk', id: f.ma, isJunk: rac ? '1' : '0' }),
-                iconBtn('refresh', 'Đọc lại file (trích chữ + tóm tắt lại)', { fileAct: 'reread', id: f.ma }))),
+                iconBtn(rac ? 'undo' : 'trash', rac ? 'Khôi phục file khỏi nhóm rác' : 'Chuyển vào Mục rác (ảnh/file không quan trọng)', { fileAct: 'toggle-junk', id: f.ma, isJunk: rac ? '1' : '0' }),
+                rac ? iconBtn('trash', 'Xoá vĩnh viễn khỏi máy', { fileAct: 'delete-perm', id: f.ma }, { danger: true }) : null,
+                !rac ? iconBtn('refresh', 'Đọc lại file (trích chữ + tóm tắt lại)', { fileAct: 'reread', id: f.ma }) : null)),
         h('div', { class: 'task-meta' },
             badge(srcLabel, '', srcIcon),
             badge(f.duong.startsWith('files/') ? (ganFiles(f.duong).split('/').slice(0, -1).join('/') || 'files') : 'tai_lieu', '', 'folder'),
             f.doanChat ? badge(f.doanChat, 'tone-primary', 'chat') : null,
             f.nguoiGui && f.nguoiGui !== f.doanChat ? badge(f.nguoiGui, '', 'user') : null,
+            f.thuHoiLuc ? h('span', { class: 'badge tone-warn', title: `Người gửi thu hồi tin gốc lúc ${formatTime(f.thuHoiLuc)} — ảnh vẫn được giữ nguyên` }, ico('undo'), 'Tin gốc đã thu hồi') : null,
+            uu > 0 ? h('span', { class: 'badge tone-priority', title: f.lyDoUuTien || 'File ưu tiên đọc trước' }, ico('star'), thuCong >= 2 ? 'Ưu tiên (ghim)' : 'Ưu tiên') : null,
+            uu < 0 ? h('span', { class: 'badge', title: f.lyDoUuTien || 'Đã chuyển xuống đọc sau' }, ico('clock'), 'Đọc sau') : null,
             h('span', { class: 'muted small' }, `${formatTime(f.nhanLuc)} · ${formatSize(f.kichThuoc || 0)}`),
             f.loai ? badge(f.loai, 'tone-ai') : null,
             f.chuDe ? badge(f.chuDe, 'tone-ai') : null,
             stLabel ? badge(stLabel, stTone, rac ? 'trash' : null) : null),
+        thumb,
         f.tenGoiY && f.tenGoiY !== f.ten.replace(/\.[^.]+$/, '') ? h('p', { class: 'muted small' }, `Tên gợi ý: ${f.tenGoiY}`) : null,
         f.tomTat ? h('p', { class: 'ct-summary' }, f.tomTat) : (f.lyDo && f.trangThai !== 'xong' ? h('p', { class: 'muted small' }, f.lyDo) : null),
         f.nhan?.length ? h('div', { class: 'task-meta' }, f.nhan.map(x => h('span', { class: 'badge' }, `#${x}`))) : null,
@@ -3614,11 +4053,71 @@ function renderFilePending() {
     $('#filePending').replaceChildren(...ds.map(actionCard));
 }
 
+function renderFilePriorityRules(force = false) {
+    const ut = state.config?.khoFile?.uuTien || {};
+    const chats = (ut.doanChat || []).length;
+    const senders = (ut.nguoiGui || []).length;
+    const kws = (ut.tuKhoa || []).length;
+    const summary = $('#filePrioritySummary');
+    if (summary) {
+        const parts = [];
+        if (chats) parts.push(`${chats} đoạn chat`);
+        if (senders) parts.push(`${senders} người gửi`);
+        if (kws) parts.push(`${kws} từ khóa`);
+        if (ut.uuTienVip !== false) parts.push('VIP');
+        summary.textContent = parts.length ? parts.join(' · ') : 'Chưa đặt quy tắc';
+    }
+    const box = $('#filePriorityBox');
+    if (!box) return;
+    if (force) box.dataset.dirty = '';
+    else if (box.dataset.dirty === '1' || box.contains(document.activeElement)) return;
+    const cEl = $('#filePriorityChats');
+    const sEl = $('#filePrioritySenders');
+    const kEl = $('#filePriorityKeywords');
+    const vEl = $('#filePriorityVip');
+    if (cEl) cEl.value = (ut.doanChat || []).join('\n');
+    if (sEl) sEl.value = (ut.nguoiGui || []).join('\n');
+    if (kEl) kEl.value = (ut.tuKhoa || []).join('\n');
+    if (vEl) vEl.checked = ut.uuTienVip !== false;
+}
+
 function renderFiles() {
     renderFilePending();
+    renderFilePriorityRules(false);
     const t = files.thongKe || state.khoFile;
+    const isTrash = files.tab === 'trash';
+    const tabMain = $('#fileTabMain');
+    const tabTrash = $('#fileTabTrash');
+    if (tabMain && tabTrash) {
+        tabMain.classList.toggle('is-active', !isTrash);
+        tabMain.setAttribute('aria-selected', !isTrash ? 'true' : 'false');
+        tabTrash.classList.toggle('is-active', isTrash);
+        tabTrash.setAttribute('aria-selected', isTrash ? 'true' : 'false');
+    }
+    const mainCount = Math.max(0, (t?.tong || 0) - (t?.rac || 0));
+    const mainBadge = $('#fileMainCount');
+    if (mainBadge) { mainBadge.textContent = mainCount; mainBadge.hidden = !mainCount; }
+    const trashBadge = $('#fileTrashCount');
+    if (trashBadge) { trashBadge.textContent = t?.rac || 0; trashBadge.hidden = !(t?.rac > 0); }
+    const collectBtn = $('#collectNoTextBtn');
+    if (collectBtn) {
+        collectBtn.hidden = !(t?.khongChu > 0);
+        collectBtn.textContent = `Gom ${t?.khongChu || 0} ảnh/file không chữ vào rác`;
+    }
+    const pBox = $('#filePriorityBox');
+    if (pBox) pBox.hidden = isTrash;
+    const trashBar = $('#fileTrashBar');
+    if (trashBar) {
+        trashBar.hidden = !isTrash;
+        if (isTrash) {
+            $('#fileTrashInfo').textContent = `${t?.rac || 0} mục không quan trọng (${formatSize(t?.racBytes || 0)}) — đã ẩn khỏi Kho file chính và không cho AI đọc.`;
+            const hasJunk = (t?.rac || 0) > 0;
+            $('#trashRestoreAllBtn').disabled = !hasJunk;
+            $('#trashEmptyBtn').disabled = !hasJunk;
+        }
+    }
     $('#fileStats').textContent = t
-        ? `${t.tong} file · ${t.xong} đã đọc${t.cho ? ` · ${t.cho} đang chờ` : ''}${t.rac ? ` · ${t.rac} rác` : ''}${t.loi ? ` · ${t.loi} lỗi` : ''} · còn ${t.luotAIConLai} lượt AI trong giờ này${t.batKhoFile === false ? ' · kho file đang tắt (Cài đặt)' : ''}`
+        ? `${t.tong} file · ${t.xong} đã đọc${t.cho ? ` · ${t.cho} đang chờ${t.uuTienCho ? ` (${t.uuTienCho} ưu tiên)` : ''}` : ''}${t.rac ? ` · ${t.rac} rác` : ''}${t.loi ? ` · ${t.loi} lỗi` : ''} · còn ${t.luotAIConLai} lượt AI trong giờ này${t.batKhoFile === false ? ' · kho file đang tắt (Cài đặt)' : ''}`
         : '';
     const count = $('#fileCount');
     count.textContent = t?.tong || 0;
@@ -3640,7 +4139,9 @@ function renderFiles() {
     }
     $('#fileList').replaceChildren(...(files.list.length
         ? files.list.map(fileItem)
-        : [emptyItem('Chưa có file nào khớp. File tải từ Zalo (khi đoạn chat đang mở), ảnh trong tin và file bạn thả vào data/hop_file sẽ hiện ở đây.')]));
+        : [emptyItem(isTrash
+            ? 'Mục rác đang trống. Bạn có thể bấm biểu tượng thùng rác ở từng file hoặc gom các ảnh không chữ vào đây để Kho file chính gọn hơn.'
+            : 'Chưa có file nào khớp. File tải từ Zalo (khi đoạn chat đang mở), ảnh trong tin và file bạn thả vào data/hop_file sẽ hiện ở đây.')]));
     for (const d of $$('#fileList details[open]')) loadFileText(d);
 }
 
@@ -3650,10 +4151,13 @@ async function loadFiles(resetPage = false) {
     const limit = Math.max(10, Math.min(Number(field(form, 'limit')?.value) || 30, 200));
     files.limit = limit;
     const p = new URLSearchParams();
-    for (const k of ['q', 'chat', 'nguon', 'tt']) {
-        const v = field(form, k).value.trim();
-        if (v) p.set(k, v);
+    for (const k of ['q', 'chat', 'nguon', 'tt', 'loai', 'sort']) {
+        const v = field(form, k)?.value?.trim();
+        if (v && !(k === 'sort' && v === 'moi')) p.set(k, v);
     }
+    if (files.tab === 'trash') p.set('tt', 'rac');
+    if (field(form, 'uutien')?.checked) p.set('uutien', '1');
+    if (field(form, 'thuhoi')?.checked) p.set('thuhoi', '1');
     p.set('limit', String(limit));
     let offset = Math.max(0, (files.page - 1) * limit);
     p.set('offset', String(offset));
@@ -3695,6 +4199,67 @@ function bindFileEvents() {
         clearTimeout(files.timer);
         files.timer = setTimeout(() => loadFiles(true), 350);
     });
+    form.addEventListener('change', (e) => {
+        if (e.target.matches('select, input[type="checkbox"]')) {
+            if (e.target.name === 'tt') {
+                files.tab = e.target.value === 'rac' ? 'trash' : 'main';
+            }
+            clearTimeout(files.timer);
+            loadFiles(true);
+        }
+    });
+    for (const tabBtn of $$('.file-tabs button[data-file-tab]')) {
+        tabBtn.addEventListener('click', () => {
+            const tab = tabBtn.dataset.fileTab === 'trash' ? 'trash' : 'main';
+            files.tab = tab;
+            const ttEl = field(form, 'tt');
+            if (ttEl) {
+                if (tab === 'trash') ttEl.value = 'rac';
+                else if (ttEl.value === 'rac') ttEl.value = '';
+            }
+            clearTimeout(files.timer);
+            loadFiles(true);
+        });
+    }
+    $('#collectNoTextBtn')?.addEventListener('click', async (e) => {
+        if (!confirm('Chuyển các ảnh/file không có chữ (không thuộc mục ưu tiên hay tin thu hồi) vào Mục rác?\nBạn vẫn xem lại hoặc khôi phục được bất cứ lúc nào.')) return;
+        const xong = nutBan(e.currentTarget, 'Đang gom…');
+        try {
+            const r = await api('POST', '/api/files/trash/collect', { kieu: 'khong_chu' });
+            toast(`Đã chuyển ${r.daChuyen || 0} ảnh/file không chữ vào Mục rác`, 'ok', 4000);
+            await loadFiles(true);
+        } catch (err) {
+            toast(err.message, 'danger');
+        } finally {
+            xong();
+        }
+    });
+    $('#trashRestoreAllBtn')?.addEventListener('click', async (e) => {
+        const xong = nutBan(e.currentTarget, 'Đang khôi phục…');
+        try {
+            const r = await api('POST', '/api/files/trash/restore-all');
+            toast(`Đã khôi phục ${r.daKhoiPhuc || 0} mục về Kho file chính`, 'ok', 4000);
+            await loadFiles(true);
+        } catch (err) {
+            toast(err.message, 'danger');
+        } finally {
+            xong();
+        }
+    });
+    $('#trashEmptyBtn')?.addEventListener('click', async (e) => {
+        const count = files.thongKe?.rac || 0;
+        if (!confirm(`Xoá vĩnh viễn toàn bộ ${count} file trong Mục rác khỏi ổ đĩa và Kho file?\nHành động này không thể hoàn tác.`)) return;
+        const xong = nutBan(e.currentTarget, 'Đang xoá…');
+        try {
+            const r = await api('POST', '/api/files/trash/empty');
+            toast(`Đã dọn sạch ${r.daXoa || 0} file (${formatSize(r.giaiPhongBytes || 0)})`, 'ok', 5000);
+            await loadFiles(true);
+        } catch (err) {
+            toast(err.message, 'danger');
+        } finally {
+            xong();
+        }
+    });
     $('#filePrevBtn')?.addEventListener('click', () => {
         if (files.page <= 1) return;
         clearTimeout(files.timer);
@@ -3718,6 +4283,39 @@ function bindFileEvents() {
             toast(err.message, 'warn', 7000);
         } finally {
             btn.disabled = false;
+        }
+    });
+    $('#filePriorityBox')?.addEventListener('input', () => {
+        const box = $('#filePriorityBox');
+        if (box) box.dataset.dirty = '1';
+    });
+    $('#filePriorityVip')?.addEventListener('change', () => {
+        const box = $('#filePriorityBox');
+        if (box) box.dataset.dirty = '1';
+    });
+    $('#saveFilePriorityBtn')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const tach = (id) => ($(id)?.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+        const uuTien = {
+            doanChat: tach('#filePriorityChats'),
+            nguoiGui: tach('#filePrioritySenders'),
+            tuKhoa: tach('#filePriorityKeywords'),
+            uuTienVip: !!$('#filePriorityVip')?.checked
+        };
+        const xong = nutBan(btn, 'Đang lưu…');
+        try {
+            const { config } = await api('PUT', '/api/config', {
+                khoFile: { ...(state.config?.khoFile || {}), uuTien }
+            });
+            state.config = config;
+            renderFilePriorityRules(true);
+            if (!state.settingsDirty) fillSettings(config);
+            toast('Đã lưu danh sách ưu tiên file — hàng chờ sẽ đọc file ưu tiên trước', 'ok', 4000);
+            await loadFiles(false);
+        } catch (err) {
+            toast(err.message, 'danger', 6000);
+        } finally {
+            xong();
         }
     });
     $('#filesRescan').addEventListener('click', async (e) => {
@@ -3763,6 +4361,26 @@ function bindFileEvents() {
             if (act === 'reveal') {
                 await api('POST', `/api/files/${id}/reveal`);
                 toast('Đã mở thư mục chứa file trong Explorer', 'ok', 2500);
+            } else if (act === 'priority') {
+                const muc = Number(btn.dataset.next ?? 2);
+                await api('POST', `/api/files/${id}/priority`, { muc });
+                const msg = muc >= 2
+                    ? `Đã ghim ưu tiên "${f.ten}"`
+                    : muc < 0
+                        ? `Đã chuyển "${f.ten}" xuống đọc sau`
+                        : `Đã bỏ đặt ưu tiên thủ công cho "${f.ten}"`;
+                toast(msg, 'ok', 3000);
+                await loadFiles(false);
+            } else if (act === 'toggle-junk') {
+                const dangRac = btn.dataset.isJunk === '1';
+                await api('POST', '/api/files/mark-junk', { ma: Number(id), laRac: !dangRac });
+                toast(dangRac ? `Đã khôi phục "${f.ten}" về Kho file chính` : `Đã chuyển "${f.ten}" vào Mục rác`, 'ok', 3500);
+                await loadFiles(false);
+            } else if (act === 'delete-perm') {
+                if (!confirm(`Xoá vĩnh viễn "${f.ten}" khỏi ổ đĩa và Kho file? (Không thể hoàn tác)`)) return;
+                await api('DELETE', `/api/files/${id}`);
+                toast(`Đã xoá vĩnh viễn "${f.ten}"`, 'ok', 3500);
+                await loadFiles(false);
             } else if (act === 'reread') {
                 await api('POST', `/api/files/${id}/reread`);
                 toast(`Đang đọc lại "${f.ten}"…`, 'info', 3000);
@@ -3776,6 +4394,130 @@ function bindFileEvents() {
             toast(err.message, 'danger', 6000);
         } finally {
             btn.disabled = false;
+        }
+    });
+}
+
+/* ================= Khu cách ly (src/cachly.js) ================= */
+// File tải từ Zalo mà mở ra chạy được mã: giữ dưới tên vô hại, quét Defender + soi dấu hiệu, chỉ ra Kho file khi bấm Xác nhận
+const quarantine = { ds: null };
+const QUARANTINE_STATE = {
+    cho_quet: ['Chờ quét', '', 'refresh'], dang_quet: ['Đang quét…', '', 'refresh'],
+    sach: ['Không thấy mã độc', 'tone-ok', 'check'], nghi_ngo: ['Có dấu hiệu nguy hiểm', 'tone-warn', 'alert'],
+    doc_hai: ['Có mã độc', 'tone-danger', 'ban'], loi: ['Chưa quét được', 'tone-danger', 'alert'],
+    da_tha: ['Đã đưa ra Kho file', 'tone-ok', 'check'], da_xoa: ['Đã xoá', '', 'trash']
+};
+const SIGN_LEVEL = { cao: ['Nguy hiểm', 'tone-danger'], vua: ['Cần lưu ý', 'tone-warn'], thap: ['Ghi chú', ''] };
+
+function defenderLine(m) {
+    const q = m.quet;
+    if (!q) return m.trangThai === 'dang_quet' ? 'Đang quét bằng Microsoft Defender…' : 'Đang chờ quét…';
+    // Defender chỉ nhận ra mẫu mã độc ĐÃ BIẾT: bom giải nén, mã độc mới / tự viết thường không có trong mẫu → đừng viết như "an toàn"
+    if (q.ketQua === 'sach' && m.trangThai === 'nghi_ngo') return `Microsoft Defender không có mẫu nào khớp (quét lúc ${formatTime(q.luc)}) — KHÔNG có nghĩa là an toàn: bom giải nén, mã độc mới hoặc tự viết thường chưa có trong mẫu. Bot tự soi ra các dấu hiệu bên dưới.`;
+    if (q.ketQua === 'sach') return `Microsoft Defender: không thấy mã độc (quét lúc ${formatTime(q.luc)})`;
+    if (q.ketQua === 'co_ma_doc') return `Microsoft Defender phát hiện mã độc${q.moiDeDoa ? `: ${q.moiDeDoa}` : ''}${q.chiTiet ? ` — ${q.chiTiet}` : ''}`;
+    if (q.ketQua === 'mat') return q.chiTiet || 'Microsoft Defender đã tự cách ly / xoá file này';
+    return `Chưa quét được: ${q.chiTiet || 'lỗi không rõ'}`;
+}
+
+function quarantineItem(m) {
+    const bom = m.trangThai === 'nghi_ngo' && (m.dauHieu || []).some(d => d.ma === 'bom');
+    const [label, tone, icon] = bom ? ['Bom giải nén — đừng giải nén', 'tone-danger', 'alert'] : (QUARANTINE_STATE[m.trangThai] || [m.trangThai, '', null]);
+    const dangQuet = m.trangThai === 'dang_quet' || m.trangThai === 'cho_quet';
+    const choXacNhan = m.trangThai === 'sach' || m.trangThai === 'nghi_ngo';
+    const xau = m.quet?.ketQua === 'co_ma_doc' || m.quet?.ketQua === 'mat';
+    return h('li', { class: `doc-item quarantine-item q-${m.trangThai}` },
+        h('div', { class: 'doc-head' },
+            h('strong', { class: 'file-title' }, fileType(m.duoi), h('span', {}, m.ten)),
+            h('div', { class: 'quarantine-actions' },
+                h('button', { type: 'button', class: 'btn btn-sm btn-ghost', dataset: { qAct: 'quet', id: m.id }, disabled: dangQuet || m.trangThai === 'doc_hai', title: 'Quét lại bằng Microsoft Defender (mẫu virus mới nhất) và soi lại dấu hiệu' }, ico('refresh'), 'Quét lại'),
+                h('button', { type: 'button', class: 'btn btn-sm tone-primary', dataset: { qAct: 'xac-nhan', id: m.id }, disabled: !choXacNhan, title: choXacNhan ? 'Quét lại lần cuối rồi đưa file ra Kho file (tên thật)' : 'Chỉ xác nhận được khi đã quét xong và Defender không thấy mã độc' }, ico('check'), 'Xác nhận'),
+                h('button', { type: 'button', class: 'btn btn-sm btn-danger-ghost', dataset: { qAct: 'xoa', id: m.id }, disabled: m.trangThai === 'dang_quet', title: 'Xoá hẳn file khỏi khu cách ly' }, ico('trash'), 'Xoá'))),
+        h('div', { class: 'task-meta' },
+            badge(label, tone, icon),
+            m.doanChat ? badge(m.doanChat, 'tone-primary', 'chat') : null,
+            m.nguoiGui && m.nguoiGui !== m.doanChat ? badge(m.nguoiGui, '', 'user') : null,
+            h('span', { class: 'muted small' }, `${formatTime(m.luc)} · ${formatSize(m.kichThuoc || 0)}`)),
+        h('p', { class: 'muted small q-why' }, m.lyDoCachLy),
+        h('p', { class: `small q-defender${xau ? ' is-bad' : (m.trangThai === 'nghi_ngo' ? ' is-warn' : '')}` }, ico('shield'), defenderLine(m)),
+        m.dauHieu?.length ? h('ul', { class: 'q-signs' }, m.dauHieu.map(d => {
+            const [ten, t] = SIGN_LEVEL[d.muc] || [d.muc, ''];
+            return h('li', { class: 'q-sign' }, h('span', { class: `badge ${t}` }, ten), h('span', {}, d.lyDo));
+        })) : null,
+        m.ghiChu ? h('p', { class: 'muted small' }, m.ghiChu) : null);
+}
+
+function quarantineDoneItem(m) {
+    const [label, tone, icon] = QUARANTINE_STATE[m.trangThai] || [m.trangThai, '', null];
+    return h('li', { class: 'q-done' }, badge(label, tone, icon), h('span', {}, m.ten),
+        h('span', { class: 'muted small' }, formatTime(m.thaRa?.luc || m.xoaLuc || m.luc)));
+}
+
+function renderQuarantine() {
+    const card = $('#quarantineCard');
+    if (!card) return;
+    const ds = quarantine.ds;
+    const dangGiu = ds?.dangGiu || [];
+    const daXong = ds?.daXong || [];
+    card.hidden = !ds || (!dangGiu.length && !daXong.length);
+    const cnt = $('#quarantineCount');
+    cnt.textContent = dangGiu.length ? `${dangGiu.length} file` : '';
+    cnt.hidden = !dangGiu.length;
+    cnt.className = `badge ${dangGiu.some(m => m.trangThai === 'doc_hai') ? 'tone-danger' : 'tone-warn'}`;
+    const list = [...dangGiu.map(quarantineItem)];
+    if (ds && ds.coDefender === false) list.unshift(h('li', { class: 'banner', dataset: { tone: 'danger' } }, 'Không tìm thấy Microsoft Defender trên máy — bot chưa quét được file nào, nên chưa xác nhận được.'));
+    $('#quarantineList').replaceChildren(...(list.length ? list : [emptyItem('Không có file nào đang bị giữ.')]));
+    $('#quarantineDone').hidden = !daXong.length;
+    $('#quarantineDoneList').replaceChildren(...daXong.map(quarantineDoneItem));
+}
+
+async function loadQuarantine() {
+    try {
+        quarantine.ds = await api('GET', '/api/cach-ly');
+    } catch (err) {
+        toast(err.message, 'danger');
+    }
+    renderQuarantine();
+}
+
+function bindQuarantineEvents() {
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-q-act]');
+        if (!btn) return;
+        const { qAct: act, id } = btn.dataset;
+        const m = (quarantine.ds?.dangGiu || []).find(x => x.id === id);
+        if (!m) return;
+        let body = {};
+        if (act === 'xoa' && !confirm(`Xoá hẳn "${m.ten}" khỏi khu cách ly? Không hoàn tác được — bot cũng sẽ không tự tải lại file này.`)) return;
+        if (act === 'xac-nhan') {
+            if (m.trangThai === 'nghi_ngo') {
+                const cao = (m.dauHieu || []).filter(d => d.muc === 'cao').map(d => `• ${d.lyDo}`).join('\n');
+                if (!confirm(`"${m.ten}" có dấu hiệu nguy hiểm:\n${cao}\n\nVẫn đưa ra Kho file? Bot vẫn không mở file — chỉ đưa ra để bạn tự xử lý.`)) return;
+                if (!confirm(`Chắc chắn chứ? File sẽ ra Kho file với tên thật "${m.ten}" — mở nó có thể làm máy nhiễm mã độc.`)) return;
+                body = { chapNhanNghiNgo: true };
+            } else if (!confirm(`Đưa "${m.ten}" ra Kho file?\nBot quét lại lần cuối rồi mới đưa ra. Lưu ý: ${m.lyDoCachLy}`)) {
+                return;
+            }
+        }
+        const xong = nutBan(btn, act === 'quet' ? 'Đang quét…' : act === 'xac-nhan' ? 'Đang quét lại…' : 'Đang xoá…');
+        try {
+            if (act === 'quet') {
+                const { muc } = await api('POST', `/api/cach-ly/${id}/quet`, {});
+                const tone = muc.trangThai === 'sach' ? 'ok' : (muc.trangThai === 'doc_hai' || muc.trangThai === 'loi' ? 'danger' : 'warn');
+                toast(`"${muc.ten}": ${muc.nhanTrangThai}`, tone, 6000);
+            } else if (act === 'xac-nhan') {
+                await api('POST', `/api/cach-ly/${id}/xac-nhan`, body);
+                toast(`Đã đưa "${m.ten}" ra Kho file`, 'ok', 5000);
+                if (files.loaded) loadFiles();
+            } else {
+                await api('POST', `/api/cach-ly/${id}/xoa`, {});
+                toast(`Đã xoá "${m.ten}" khỏi khu cách ly`, 'ok', 4000);
+            }
+        } catch (err) {
+            toast(err.message, 'danger', 7000);
+        } finally {
+            xong();
+            loadQuarantine();
         }
     });
 }
@@ -3956,6 +4698,12 @@ function fillSettings(config) {
     set('xoaSuKienThoiLuongMacDinh', config.tuDongXoaSuKienKetThuc?.thoiLuongMacDinhPhut ?? 60);
     set('khoFileMaxPerHour', config.khoFile?.maxPerHour ?? 30);
     set('khoFileMaxMB', config.khoFile?.maxMB ?? 20);
+    const kfUt = config.khoFile?.uuTien || {};
+    set('khoFilePriorityChats', (kfUt.doanChat || []).join('\n'));
+    set('khoFilePrioritySenders', (kfUt.nguoiGui || []).join('\n'));
+    set('khoFilePriorityKeywords', (kfUt.tuKhoa || []).join('\n'));
+    check('khoFilePriorityVip', kfUt.uuTienVip !== false);
+    renderFilePriorityRules(false);
     set('khoGiuNgay', config.kho?.giuNgay ?? 365);
     check('banTinEnabled', config.banTin?.enabled !== false);
     set('banTinSang', config.banTin?.sang || '07:00');
@@ -4096,7 +4844,13 @@ function collectSettings() {
         },
         khoFile: {
             maxPerHour: num('khoFileMaxPerHour'),
-            maxMB: num('khoFileMaxMB')
+            maxMB: num('khoFileMaxMB'),
+            uuTien: {
+                doanChat: lines('khoFilePriorityChats'),
+                nguoiGui: lines('khoFilePrioritySenders'),
+                tuKhoa: lines('khoFilePriorityKeywords'),
+                uuTienVip: checked('khoFilePriorityVip')
+            }
         },
         kho: { giuNgay: num('khoGiuNgay') },
         banTin: { enabled: checked('banTinEnabled'), sang: (field(form, 'banTinSang').value || '07:00').slice(0, 5), toi: (field(form, 'banTinToi').value || '21:30').slice(0, 5) },
@@ -4137,7 +4891,7 @@ function renderDocBu() {
     }
     el.textContent = s?.dangChay ? 'Đang đọc bù…'
         : [
-            kq ? `Lần gần nhất (${formatTime(kq.luc)}): ${kq.soTin} tin từ ${kq.soChat} đoạn chat${kq.dungVi ? ` — dừng sớm: ${kq.dungVi}` : ''}.` : '',
+            kq ? `Lần gần nhất (${formatTime(kq.luc)}): ${kq.soTin} tin từ ${kq.soChat} đoạn chat${kq.soAnh ? `, ${kq.soAnh} ảnh` : ''}${kq.soFile ? `, ${kq.soFile} file` : ''}${kq.dungVi ? ` — dừng sớm: ${kq.dungVi}` : ''}.` : '',
             chua ? `Còn khoảng bot vắng ${formatTime(chua.tu)} → ${formatTime(chua.den)} chưa đọc bù.` : 'Không còn khoảng bot vắng nào chưa đọc bù.'
         ].filter(Boolean).join(' ');
 }
@@ -4223,7 +4977,7 @@ function showView(name) {
 
 /* ================= Sự kiện ================= */
 function bindEvents() {
-    $$('.nav-item').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
+    $$('.nav-item[data-view]').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));   // "Khám phá web" là link mở tab mới
     window.addEventListener('hashchange', () => showView(location.hash.slice(1)));
     document.addEventListener('pointerdown', ensureAudio, { once: true });
 
@@ -4891,6 +5645,7 @@ function bindEvents() {
             state.config = config;
             if (localAi) state.localAi = localAi;
             fillSettings(config);
+            renderFilePriorityRules(true);
             renderLocalAi();
             renderStatus();
             toast('Đã lưu cài đặt — bot áp dụng ngay', 'ok');
@@ -4946,6 +5701,25 @@ function bindEvents() {
             btn.disabled = false;
         }
     });
+    $('#btnCheckNet')?.addEventListener('click', async (e) => {
+        const xong = nutBan(e.currentTarget, 'Đang kiểm tra…');
+        try {
+            const r = await api('POST', '/api/network/check');
+            state.mang = r.mang || null;
+            renderStatus();
+            if (state.mang?.trangThai === 'online') {
+                toast(`Kết nối Internet bình thường (${state.mang.doTreMs ?? 0} ms)`, 'ok', 3500);
+            } else {
+                toast(state.mang?.lyDo || 'Vẫn chưa có kết nối Internet', 'warn', 4500);
+            }
+        } catch (err) {
+            toast(err.message, 'danger');
+        } finally {
+            xong();
+        }
+    });
+    window.addEventListener('offline', () => api('POST', '/api/network/check').then((r) => { state.mang = r.mang; renderStatus(); }).catch(() => {}));
+    window.addEventListener('online', () => api('POST', '/api/network/check').then((r) => { state.mang = r.mang; renderStatus(); }).catch(() => {}));
 
     $('#quizOverviewRefresh')?.addEventListener('click', (e) => refreshQuiz(e.currentTarget));
     $('#quizProfileRefresh')?.addEventListener('click', (e) => refreshQuiz(e.currentTarget));
@@ -5094,6 +5868,7 @@ function bindEvents() {
     bindAgentEvents();
     bindSettingsExtras();
     bindFileEvents();
+    bindQuarantineEvents();
     bindProactiveEvents();
     bindOnThiEvents();
 }
@@ -5107,6 +5882,7 @@ async function loadState() {
         localAi: data.localAi || null,
         aiUsage: data.aiUsage || null,
         duLieuMang: data.duLieuMang || null,
+        mang: data.mang || data.bot?.mang || null,
         bot: data.bot,
         tasks: data.tasks || [],
         messages: data.messages || [],
@@ -5115,6 +5891,7 @@ async function loadState() {
         memory: data.memory || { daCo: [], chuaCo: [] },
         kho: data.kho || null,
         khoFile: data.khoFile || null,
+        cachLy: data.cachLy || null,
         daBoQua: data.daBoQua || 0,
         choDuyet: data.choDuyet || [],
         canPhanHoi: data.canPhanHoi || [],
@@ -5152,6 +5929,20 @@ function connectEvents() {
         if (index > -1) state.messages[index] = msg;
         renderOverview();
     });
+    on('thu-hoi', (payload) => {
+        const ds = Array.isArray(payload?.tin) ? payload.tin : [];
+        if (!ds.length) return;
+        let changed = false;
+        for (const t of ds) {
+            const m = state.messages.find(x => t.ma && x.maKho === t.ma);
+            if (m && !m.thuHoi) {
+                m.thuHoi = t.thuHoiLuc || Date.now();
+                changed = true;
+            }
+        }
+        if (changed) renderOverview();
+        if ($('#view-files').classList.contains('is-active')) loadFiles();
+    });
     on('alert', (alert) => {
         state.alerts.push(alert);
         renderOverview();
@@ -5179,9 +5970,22 @@ function connectEvents() {
         }
         if (a && a.phien === e.phien) {
             if (e.loai === 'buoc') {
+                a.dangChay = null;
                 a.buoc.push(e.buoc);
                 renderAgentLog({ scroll: true });
+            } else if (e.loai === 'nghi') {
+                if (!a.nghiTuLuc) a.nghiTuLuc = Date.now();
+                a.trangThai = 'suy_nghi';
+                a.dangChay = null;
+                a.nghi += e.nghi;
+                veChuSau();
             } else if (e.loai === 'chu') {
+                if (a.nghiTuLuc) {
+                    a.nghiMs += Date.now() - a.nghiTuLuc;
+                    a.nghiTuLuc = 0;
+                }
+                a.trangThai = 'tra_loi';
+                a.dangChay = null;
                 a.chu += e.chu;
                 veChuSau();
             } else if (e.loai === 'xoa-chu') {
@@ -5194,6 +5998,33 @@ function connectEvents() {
         if (e.loai === 'xong') {
             if (agent.loaded) loadSessions();
             if (e.phien === agent.sessionId) openSession(e.phien);
+        }
+    });
+    on('tro-ly-trang-thai', (e) => {
+        const a = agent.asking;
+        if (!a || a.phien !== e.phien) return;
+        if (e.trangThai === 'suy_nghi') {
+            if (!a.nghiTuLuc) a.nghiTuLuc = Date.now();
+            if (a.nghi && a.trangThai !== 'suy_nghi' && !a.nghi.endsWith('\n\n')) a.nghi += '\n\n';
+            a.trangThai = 'suy_nghi';
+            a.dangChay = null;
+            if ('local' in e) a.localAi = !!e.local;
+            veChuSau();
+        } else if (e.trangThai === 'chay_lenh') {
+            if (a.nghiTuLuc) {
+                a.nghiMs += Date.now() - a.nghiTuLuc;
+                a.nghiTuLuc = 0;
+            }
+            a.trangThai = 'chay_lenh';
+            a.dangChay = { lenh: e.lenh, moTa: e.moTa };
+            renderAgentLog({ scroll: true });
+        } else if (e.trangThai === 'tra_loi') {
+            if (a.nghiTuLuc) {
+                a.nghiMs += Date.now() - a.nghiTuLuc;
+                a.nghiTuLuc = 0;
+            }
+            a.trangThai = 'tra_loi';
+            a.dangChay = null;
         }
     });
     on('tro-ly-hanh-dong', capNhatHanhDong);
@@ -5216,8 +6047,17 @@ function connectEvents() {
         if ($('#view-files').classList.contains('is-active')) loadFiles();
         else renderFiles();
     });
+    on('cach-ly', (t) => {
+        state.cachLy = t;
+        if ($('#view-files').classList.contains('is-active')) loadQuarantine();
+    });
     on('status', (bot) => {
         state.bot = bot;
+        if (bot?.mang) state.mang = bot.mang;
+        renderStatus();
+    });
+    on('mang', (mang) => {
+        state.mang = mang;
         renderStatus();
     });
     on('ai', (ai) => {
@@ -5272,6 +6112,7 @@ function renderAll() {
 document.addEventListener('DOMContentLoaded', async () => {
     applyTheme(prefs.get('theme', 'auto'));
     bindEvents();
+    bindImageModalEvents();
     showView(location.hash.slice(1) || 'overview');
     renderNotifyState();
     renderCalendar();

@@ -75,28 +75,34 @@ bus.on('thu-hoi', ({ tin } = {}) => {
 
 /**
  * Xếp một tin bị cắt chờ đọc đủ.
+ * `ngay = true` (dùng cho lệnh chủ động của Trợ lý `doc_du_tin`): bỏ qua chờ gom 6s.
  * @returns {Promise<string|null>} bản đủ (đã thay trong kho + lịch sử), hoặc null khi không đọc được / đã thu hồi / quá `choMs`.
  *   Hết `choMs` thì việc đọc vẫn chạy tiếp: có bản đủ muộn thì kho vẫn được sửa (trừ khi tin bị thu hồi).
  */
-export function layBanDu(msg, { maKho = null, recordId = null, choMs = CHO_TOI_DA_MS } = {}) {
+export function layBanDu(msg, { maKho = null, recordId = null, choMs = CHO_TOI_DA_MS, ngay = false } = {}) {
     if (!laTinBiCat(msg) || !coTheDocDu().ok || tinDaThuHoi(maKho)) return Promise.resolve(null);
     const ten = String(msg.groupName || msg.sender || '').trim();
     const khoa = chuanTenChat(ten);
     if (!khoa) return Promise.resolve(null);
     let nhom = cho.get(khoa);
+    const kichHoat = () => {
+        cho.delete(khoa);
+        if (nhom.tin.every(t => t.daThuHoi || tinDaThuHoi(t.maKho))) {
+            for (const t of nhom.tin) t.xong(null);
+            return;
+        }
+        xepHang(() => docDuChat(nhom))
+            .catch(e => logger.warn(`[Đọc đủ] Lỗi ở "${ten}": ${String(e.message).split('\n')[0]}`))
+            .finally(() => { for (const t of nhom.tin) t.xong(null); });
+    };
     if (!nhom) {
         nhom = { ten, tin: [], timer: null };
         cho.set(khoa, nhom);
-        nhom.timer = setTimeout(() => {
-            cho.delete(khoa);
-            if (nhom.tin.every(t => t.daThuHoi || tinDaThuHoi(t.maKho))) {
-                for (const t of nhom.tin) t.xong(null);
-                return;
-            }
-            xepHang(() => docDuChat(nhom))
-                .catch(e => logger.warn(`[Đọc đủ] Lỗi ở "${ten}": ${String(e.message).split('\n')[0]}`))
-                .finally(() => { for (const t of nhom.tin) t.xong(null); });
-        }, gopMs);
+        nhom.timer = setTimeout(kichHoat, ngay ? 0 : gopMs);
+        nhom.timer.unref?.();
+    } else if (ngay) {
+        clearTimeout(nhom.timer);
+        nhom.timer = setTimeout(kichHoat, 0);
         nhom.timer.unref?.();
     }
     return new Promise((resolve) => {
@@ -107,31 +113,54 @@ export function layBanDu(msg, { maKho = null, recordId = null, choMs = CHO_TOI_D
     });
 }
 
+const SU_KIEN_BINH_CHON_RE = /tham gia cuoc binh|da tao cuoc binh|da chot cuoc binh|cuoc binh chon|binh chon/i;
+
 /**
- * Tin trong khung chat là bản đủ của tin bị cắt `t`: cùng người gửi, có phần chữ bắt đầu bằng chữ còn lại, gửi gần lúc đó
- * nhất. Chữ khớp có thể nằm từ một dòng giữa bubble (tin trả lời: phần trích dẫn đứng trước mà listener chưa tách được)
- * → bản đủ lấy từ dòng đó, chỉ nhận khi gửi lệch ≤ 5 phút.
+ * Tin trong khung chat là bản đủ của tin bị cắt `t`: cùng người gửi (hoặc bỏ qua nếu nguoi_gui bị gán nhầm bằng tên nhóm
+ * ở thông báo hệ thống), có phần chữ bắt đầu bằng chữ còn lại, gửi gần lúc đó nhất.
+ * Với thông báo bình chọn bị cắt ("X tham gia cuộc bình…"), nếu chữ trong khung hơi khác đôi chút (vd thêm "đã"), vẫn khớp mềm.
  */
 export function timBanDu(khung, t) {
     const c = chuSoSanh(t.msg.content);
     if (c.length < 2) return null;
     const nguoi = chuanTenChat(t.msg.nguoiGui || '');
+    const doanChat = chuanTenChat(t.msg.groupName || t.msg.sender || '');
+    const boQuaNguoi = !nguoi || (!!doanChat && nguoi === doanChat);
+    const laSuKien = SU_KIEN_BINH_CHON_RE.test(c) || boQuaNguoi;
     const ung = [];
     for (const k of khung || []) {
         if (!k || k.thuHoi || typeof k.content !== 'string') continue;
-        if (t.msg.isSelf ? !k.isSelf : !kho.khopNguoiGui(k.nguoiGui || '', nguoi)) continue;
+        if (!boQuaNguoi && !(t.msg.isSelf ? k.isSelf : kho.khopNguoiGui(k.nguoiGui || '', nguoi))) continue;
         const dong = k.content.split('\n');
         for (let i = 0; i < dong.length; i++) {
             const phan = i ? dong.slice(i).join('\n') : k.content;
             const x = chuSoSanh(phan);
             if (!(x.length > c.length && x.startsWith(c))) continue;
-            if (i && !(c.length >= 8 && Math.abs((k.guiLuc || 0) - t.luc) <= 300000)) continue;
+            if (i && !(c.length >= 8 && (!k.guiLuc || Math.abs((k.guiLuc || 0) - t.luc) <= 300000))) continue;
             ung.push(i ? { ...k, content: phan } : k);
             break;
         }
     }
+    if (!ung.length && laSuKien && SU_KIEN_BINH_CHON_RE.test(c)) {
+        // Khớp mềm cho thông báo bình chọn hệ thống (Zalo có thể viết "X đã tham gia cuộc bình chọn ...")
+        const tu = c.split(' ').filter(w => w.length >= 2);
+        const tenTu = [];
+        for (const w of tu) {
+            if (/^(tham|gia|cuoc|binh|da|tao|chot)$/.test(w)) break;
+            tenTu.push(w);
+        }
+        for (const k of khung || []) {
+            if (!k || k.thuHoi || typeof k.content !== 'string') continue;
+            const x = chuSoSanh(k.content);
+            if (x.length <= c.length) continue;
+            const khopTen = !tenTu.length || tenTu.every(w => ` ${x} `.includes(` ${w} `));
+            const khopPoll = /cuoc binh|binh chon/.test(x);
+            if (khopTen && khopPoll) ung.push(k);
+        }
+    }
     if (!ung.length) return null;
-    return ung.sort((a, b) => Math.abs((a.guiLuc || 0) - t.luc) - Math.abs((b.guiLuc || 0) - t.luc))[0];
+    const dist = (k) => k.guiLuc ? Math.abs(k.guiLuc - t.luc) : Number.MAX_SAFE_INTEGER / 2;
+    return ung.sort((a, b) => dist(a) - dist(b))[0];
 }
 
 function apDung(t, du) {
@@ -158,17 +187,27 @@ function ghiLanThu(ma) {
     if (lanThu.size > 2000) lanThu.delete(lanThu.keys().next().value);
 }
 
+// Tin đã vừa mở chat tìm nhưng không có bản đủ → nhớ ngắn hạn 25s để tránh mở lặp lại 1 nhóm nhiều lần liên tiếp
+const vuaQuetKhongCo = new Map();
+const pollTrongChatGanDay = new Map();
+const CACHE_QUET_MS = 25000;
+
 /** Đã mở chat thì sửa luôn các tin bị cắt KHÁC của chat đó có trong khung (không tốn thêm lượt mở) */
 function suaKem(nhom, khung, daXet) {
     const lucKhung = (khung || []).map(k => Number(k.guiLuc) || 0).filter(Boolean);
-    if (!lucKhung.length) return 0;
+    const lucTin = (nhom.tin || []).map(t => Number(t.luc) || 0).filter(Boolean);
+    const mocMin = lucKhung.length ? Math.min(...lucKhung) : (lucTin.length ? Math.min(...lucTin) : Date.now());
     let n = 0;
     try {
-        for (const r of kho.tinConBiCat({ doanChat: nhom.ten, tu: Math.min(...lucKhung) - 180000 })) {
+        for (const r of kho.tinConBiCat({ doanChat: nhom.ten, tu: mocMin - 180000 })) {
             if (daXet.has(r.ma)) continue;
-            const t = { msg: { content: r.noiDung, nguoiGui: r.nguoiGui, isSelf: r.cuaToi }, luc: r.guiLuc || r.luc };
+            const t = { msg: { content: r.noiDung, nguoiGui: r.nguoiGui, groupName: r.doanChat, isSelf: r.cuaToi }, luc: r.guiLuc || r.luc };
             const du = timBanDu(khung, t);
-            if (!du) { ghiLanThu(r.ma); continue; }
+            if (!du) {
+                ghiLanThu(r.ma);
+                vuaQuetKhongCo.set(Number(r.ma), Date.now());
+                continue;
+            }
             if (!kho.thayBanDu(r.ma, { noiDung: du.content, msgId: du.msgId, guiLuc: du.guiLuc })) continue;
             if (du.traLoi) kho.ganTraLoi(r.ma, du.traLoi);
             suaTinBiCatTheoChu(r.doanChat, r.noiDung, du.content);
@@ -260,13 +299,19 @@ async function docDuChat(nhom) {
                 await nghi(1500);
             }
             await cuonChatToi(trang, Math.min(...con.map(t => t.luc)) - 120000, 300);
-            const khung = await trang.evaluate(() => (window.__zaloBotDocKhungChat ? window.__zaloBotDocKhungChat() : [])).catch(() => []);
+            const khung = await trang.evaluate(() => (window.__zaloBotDocKhungChat ? window.__zaloBotDocKhungChat({ gomHeThong: true }) : [])).catch(() => []);
+            const dsPoll = khung.filter(k => k && !k.thuHoi && (k.kind === 'poll' || /^\[Bình chọn\]/.test(String(k.content || ''))))
+                .map(k => String(k.content).slice(0, 600)).slice(-5);
+            if (dsPoll.length) pollTrongChatGanDay.set(chuanTenChat(nhom.ten), { luc: Date.now(), ds: dsPoll });
             let soDu = 0;
             for (const t of con) {
                 if (t.daThuHoi || tinDaThuHoi(t.maKho)) continue;
                 const du = timBanDu(khung, t);
                 if (du && apDung(t, du)) soDu++;
-                else if (t.maKho) ghiLanThu(t.maKho);
+                else if (t.maKho) {
+                    ghiLanThu(t.maKho);
+                    vuaQuetKhongCo.set(Number(t.maKho), Date.now());
+                }
             }
             const soKem = suaKem(nhom, khung, new Set(con.map(t => Number(t.maKho)).filter(Boolean)));
             logger.info(`[Đọc đủ] "${nhom.ten}": ${soDu}/${con.length} tin bị cắt đã có bản đủ${soKem ? ` + sửa kèm ${soKem} tin bị cắt trước đó` : ''}${dangMo ? '' : ' (mở chat, không báo "đã xem")'}`);
@@ -315,7 +360,7 @@ export function moChatRoiQuayVe(ten, viec) {
 
 /**
  * Trợ lý (lệnh doc_du_tin): lấy bản đủ của một tin trong kho đang bị cắt.
- * @returns {Promise<{ ok: boolean, noiDung?: string, lyDo?: string }>}
+ * @returns {Promise<{ ok: boolean, noiDung?: string, binhChon?: string[], lyDo?: string }>}
  */
 export async function docDuTinKho(ma, { choMs = 45000 } = {}) {
     const t = kho.layTin(ma);
@@ -324,14 +369,70 @@ export async function docDuTinKho(ma, { choMs = 45000 } = {}) {
     if (!DUOI_CAT.test(t.noiDung) && !t.biCat) return { ok: true, noiDung: t.noiDung, lyDo: 'Tin này không bị cắt' };
     const kt = coTheDocDu();
     if (!kt.ok) return { ok: false, lyDo: kt.lyDo };
+    const khoaChat = chuanTenChat(t.doanChat);
+    const cachePoll = pollTrongChatGanDay.get(khoaChat);
+    const pollGanDay = cachePoll && (Date.now() - cachePoll.luc <= CACHE_QUET_MS) ? cachePoll.ds : [];
+    const vuaThuLuc = vuaQuetKhongCo.get(Number(t.ma)) || 0;
+    if (vuaThuLuc && (Date.now() - vuaThuLuc) <= CACHE_QUET_MS) {
+        return {
+            ok: false,
+            ...(pollGanDay.length ? { binhChon: pollGanDay } : {}),
+            lyDo: 'Vừa mở đoạn chat này nhưng Zalo không hiện bản đủ trong khung chat (tin hệ thống / bình chọn ẩn hoặc đã trôi)'
+        };
+    }
     const msg = {
         sender: t.doanChat, groupName: t.doanChat, isGroup: t.laNhom, nguoiGui: t.cuaToi ? '' : t.nguoiGui, isSelf: t.cuaToi,
         content: t.noiDung.trim(), kind: 'conv', guiLuc: t.guiLuc || t.luc
     };
     if (!DUOI_CAT.test(msg.content)) msg.content += '…';
-    const du = await layBanDu(msg, { maKho: t.ma, choMs });
+    const du = await layBanDu(msg, { maKho: t.ma, choMs, ngay: true });
     if (kho.layTin(t.ma)?.thuHoiLuc) return { ok: false, daThuHoi: true, lyDo: 'Tin này vừa bị người gửi thu hồi trong lúc đang mở chat' };
-    return du ? { ok: true, noiDung: du } : { ok: false, lyDo: 'Không tìm thấy bản đủ trong đoạn chat (tin quá cũ, đã bị thu hồi, hoặc Zalo đổi giao diện)' };
+    const sauPoll = pollTrongChatGanDay.get(khoaChat);
+    const dsPoll = sauPoll && (Date.now() - sauPoll.luc <= CACHE_QUET_MS) ? sauPoll.ds : [];
+    return du
+        ? { ok: true, noiDung: du, ...(dsPoll.length ? { binhChon: dsPoll } : {}) }
+        : { ok: false, ...(dsPoll.length ? { binhChon: dsPoll } : {}), lyDo: 'Không tìm thấy bản đủ trong đoạn chat (tin quá cũ, đã bị thu hồi, hoặc Zalo đổi giao diện)' };
 }
 
-export const _noiBo = { datGop(ms) { gopMs = ms; } };
+/**
+ * Đọc đủ nhiều tin bị cắt cùng lúc (gộp các tin cùng đoạn chat để chỉ mở Zalo 1 lần).
+ */
+export async function docDuNhieuTinKho(dsMa = [], { choMs = 45000 } = {}) {
+    const danhSach = [...new Set((dsMa || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+    if (!danhSach.length) return [];
+    // Nhóm các tin hợp lệ cùng đoạn chat vào 1 lần xepHang thay vì mở lần lượt từng tin
+    const tinTheoMa = new Map();
+    const theoChat = new Map();
+    for (const ma of danhSach) {
+        const t = kho.layTin(ma);
+        if (!t || t.thuHoiLuc || (!DUOI_CAT.test(t.noiDung) && !t.biCat)) continue;
+        const vuaThuLuc = vuaQuetKhongCo.get(ma) || 0;
+        if (vuaThuLuc && (Date.now() - vuaThuLuc) <= CACHE_QUET_MS) continue;
+        tinTheoMa.set(ma, t);
+        const k = chuanTenChat(t.doanChat);
+        if (!theoChat.has(k)) theoChat.set(k, []);
+        theoChat.get(k).push(ma);
+    }
+    const promises = new Map();
+    for (const mas of theoChat.values()) {
+        for (const ma of mas) {
+            const t = tinTheoMa.get(ma);
+            if (!t) continue;
+            const msg = {
+                sender: t.doanChat, groupName: t.doanChat, isGroup: t.laNhom, nguoiGui: t.cuaToi ? '' : t.nguoiGui, isSelf: t.cuaToi,
+                content: DUOI_CAT.test(t.noiDung.trim()) ? t.noiDung.trim() : `${t.noiDung.trim()}…`,
+                kind: 'conv', guiLuc: t.guiLuc || t.luc
+            };
+            promises.set(ma, layBanDu(msg, { maKho: t.ma, choMs, ngay: true }));
+        }
+    }
+    const kq = [];
+    for (const ma of danhSach) {
+        if (promises.has(ma)) await promises.get(ma);
+        const r = await docDuTinKho(ma, { choMs });
+        kq.push({ ma, ...r });
+    }
+    return kq;
+}
+
+export const _noiBo = { datGop(ms) { gopMs = ms; }, xoaNhoThu() { vuaQuetKhongCo.clear(); pollTrongChatGanDay.clear(); lanThu.clear(); } };
