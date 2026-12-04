@@ -2,7 +2,7 @@
 // và hiện bong bóng.
 //   node tools/thu_yuyuko.js          → một câu nhắc + một thông báo
 //   node tools/thu_yuyuko.js --task   → thêm cả task "[Thử] Việc từ Zalo" vào lịch Yuyuko ngày mai
-import 'dotenv/config';
+import '../src/env.js';
 import { guiYuyuko } from '../src/yuyuko.js';
 
 const pad = n => String(n).padStart(2, '0');

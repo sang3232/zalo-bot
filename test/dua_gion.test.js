@@ -424,6 +424,31 @@ try {
         JSON.stringify(tenThemHonLoan),
         JSON.stringify(['Nộp báo cáo lab tại P.204', 'Tổng duyệt văn nghệ tại Hội trường B']));
 
+    section('4B. Chống nhận nhầm số thập phân & tài liệu dài khi lọc Mục rác');
+    {
+        const { timNgayVoLy, phanTichFileDua } = await import('../src/tinhieudua.js');
+        test('timNgayVoLy không bắt nhầm số thập phân (31.2, 31.4, 31.6) hoặc dải 3-2 không kèm từ "ngày"',
+            [
+                timNgayVoLy('Nhiệt độ đo được lần lượt là 31.2, 31.4, 31.6 độ C'),
+                timNgayVoLy('Tỷ số trận đấu 3-2 rất kịch tính')
+            ],
+            [[], []]);
+        test('timNgayVoLy vẫn bắt ngày vô lý thực sự (30/2, ngày 31.2, 29/2/2026)',
+            [
+                timNgayVoLy('Hạn nộp 30/2 nha cả lớp').length > 0,
+                timNgayVoLy('Hẹn ngày 31.2 tập trung').length > 0,
+                timNgayVoLy('Lịch kiểm tra 29/2/2026').length > 0
+            ],
+            [true, true, true]);
+
+        const vanBanDocxDai = 'Báo cáo đo kiểm phòng thí nghiệm vật lý. Kết quả đo 31.2, 31.4, 31.6 ở mẫu thử số 1. ' + 'Nội dung phân tích số liệu chính thức của bài báo cáo. '.repeat(15);
+        const kqDocx = phanTichFileDua({ tenFile: 'bao_cao_vat_ly.docx', textOcr: vanBanDocxDai, laAnh: false });
+        const kqMeme = phanTichFileDua({ tenFile: 'meme_cuoi_xiu.png', laAnh: true });
+        test('Tài liệu .docx dài có số thập phân không bị auto-rác; tên file meme vẫn bị lọc',
+            [kqDocx.laRac, kqMeme.laRac],
+            [false, true]);
+    }
+
     section('5. Cấu hình jokeFilter trong config.js');
     const savedStrict = saveConfig({ autoSchedule: { jokeFilter: 'strict' } });
     test('Lưu autoSchedule.jokeFilter = strict thành công', savedStrict.autoSchedule.jokeFilter, 'strict');

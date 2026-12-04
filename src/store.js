@@ -1,16 +1,15 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { getDataDir } from './paths.js';
 
 /**
- * Lưu dữ liệu của bot dạng JSON trong thư mục data/ (nằm trong .gitignore):
+ * Lưu dữ liệu của bot dạng JSON trong thư mục data của ZALOBOT_HOME (hoặc ZALOBOT_DATA_DIR khi test):
  *   secrets.json        API key OpenRouter, token phiên của giao diện
  *   tasks.json          Công việc / lịch
  *   history.json        Tin nhắn & cảnh báo gần đây (cho giao diện)
  *   seen-messages.json  Dấu vân tay tin đã thấy (chống báo lại tin cũ sau khi khởi động lại)
  */
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = process.env.ZALOBOT_DATA_DIR || path.resolve(__dirname, '../data');
+export const DATA_DIR = getDataDir();
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const SECRETS_FILE = 'secrets.json';

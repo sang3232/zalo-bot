@@ -641,37 +641,95 @@ export function khopNguoiGui(a, b) {
  *    (có thể bị cắt "…") với tin gần nhất của người gửi đó trong 3 ngày. Không khớp → không đánh dấu (tránh nhầm).
  * @returns {object[]} các tin vừa được đánh dấu
  */
-export function danhDauThuHoi({ doanChat, msgId = '', nguoiGui = '', xemTruoc = '', luc = Date.now() } = {}) {
+export function danhDauThuHoi({ doanChat = '', msgId = '', cliMsgId = '', nguoiGui = '', xemTruoc = '', luc = Date.now() } = {}) {
     const d = moKho();
     const khoaChat = chuanTenChat(doanChat);
-    if (!khoaChat) return [];
+    const maRaw = String(msgId || '').trim();
+    const cliDigits = String(cliMsgId || '').replace(/\D/g, '').slice(0, 20);
+    if (!khoaChat && !maRaw && !cliDigits) return [];
+
     let rows = [];
-    if (msgId) {
-        rows = d.prepare('SELECT * FROM tin WHERE khoa_chat = ? AND ma_zalo = ? AND thu_hoi_luc IS NULL').all(khoaChat, msgId);
-        const ts = Number((String(msgId).match(/^bb_msg_id_(\d{13})/) || [])[1]);
-        if (!rows.length && ts && !d.prepare('SELECT 1 FROM tin WHERE khoa_chat = ? AND ma_zalo = ?').get(khoaChat, msgId)) {
+    if (maRaw) {
+        rows = khoaChat
+            ? d.prepare('SELECT * FROM tin WHERE khoa_chat = ? AND ma_zalo = ? AND thu_hoi_luc IS NULL').all(khoaChat, maRaw)
+            : d.prepare('SELECT * FROM tin WHERE ma_zalo = ? AND thu_hoi_luc IS NULL').all(maRaw);
+        const ts = Number((maRaw.match(/^bb_msg_id_(\d{13})/) || [])[1]);
+        if (!rows.length && khoaChat && ts && !d.prepare('SELECT 1 FROM tin WHERE khoa_chat = ? AND ma_zalo = ?').get(khoaChat, maRaw)) {
             const gan = d.prepare(`SELECT * FROM tin WHERE khoa_chat = ? AND thu_hoi_luc IS NULL AND cua_toi = 0 AND ma_zalo IS NULL
                 AND luc BETWEEN ? AND ? ORDER BY ABS(luc - ?) LIMIT 1`).get(khoaChat, ts - 120000, ts + 120000, ts);
             if (gan) rows = [gan];
         }
-    } else {
+    }
+    if (!rows.length && cliDigits) {
+        const prefix = `bb_msg_id_${cliDigits}%`;
+        rows = khoaChat
+            ? d.prepare('SELECT * FROM tin WHERE khoa_chat = ? AND (ma_zalo LIKE ? OR gui_luc = ?) AND thu_hoi_luc IS NULL').all(khoaChat, prefix, Number(cliDigits))
+            : d.prepare('SELECT * FROM tin WHERE (ma_zalo LIKE ? OR gui_luc = ?) AND thu_hoi_luc IS NULL AND cua_toi = 0').all(prefix, Number(cliDigits));
+    }
+    if (!rows.length && khoaChat && xemTruoc) {
         const kXt = chuSoSanh(xemTruoc);
-        if (!kXt) return [];
-        const xtBiCat = /(?:…|\.\.\.)\s*$/.test(String(xemTruoc || ''));
-        const ung = d.prepare(`SELECT * FROM tin WHERE khoa_chat = ? AND cua_toi = 0 AND thu_hoi_luc IS NULL AND luc >= ?
-            ORDER BY luc DESC, id DESC LIMIT 40`).all(khoaChat, luc - 3 * 86400000);
-        const khop = ung.find(r => khopNguoiGui(r.khoa_nguoi, nguoiGui) && (() => {
-            const c = chuSoSanh(r.noi_dung);
-            if (!c) return false;
-            if (c === kXt) return true;
-            const coCat = !!r.bi_cat || xtBiCat || /(?:…|\.\.\.)\s*$/.test(r.noi_dung || '');
-            return coCat && (c.startsWith(kXt) || kXt.startsWith(c));
-        })());
-        if (khop) rows = [khop];
+        if (kXt) {
+            const xtBiCat = /(?:…|\.\.\.)\s*$/.test(String(xemTruoc || ''));
+            const ung = d.prepare(`SELECT * FROM tin WHERE khoa_chat = ? AND cua_toi = 0 AND thu_hoi_luc IS NULL AND luc >= ?
+                ORDER BY luc DESC, id DESC LIMIT 40`).all(khoaChat, luc - 3 * 86400000);
+            const khop = ung.find(r => khopNguoiGui(r.khoa_nguoi, nguoiGui) && (() => {
+                const c = chuSoSanh(r.noi_dung);
+                if (!c) return false;
+                if (c === kXt) return true;
+                const coCat = !!r.bi_cat || xtBiCat || /(?:…|\.\.\.)\s*$/.test(r.noi_dung || '');
+                return coCat && (c.startsWith(kXt) || kXt.startsWith(c));
+            })());
+            if (khop) rows = [khop];
+        }
     }
     const sua = d.prepare('UPDATE tin SET thu_hoi_luc = ? WHERE id = ? AND thu_hoi_luc IS NULL');
     const daDanhDau = rows.filter(r => sua.run(luc, r.id).changes).map(r => ({ ...r, thu_hoi_luc: luc }));
     return ghepAnhChoTin(daDanhDau);
+}
+
+/**
+ * Lấy tin nhắn trước & sau một mốc thời gian trong cùng đoạn chat (cho Kho file ghép ngữ cảnh quanh file/ảnh).
+ * @returns {{ truoc: { nguoiGui: string, noiDung: string, luc: number }[], sau: { nguoiGui: string, noiDung: string, luc: number }[], vanBan: string }}
+ */
+export function nguCanhQuanhMoc({ doanChat, luc = 0, truocPhut = 20, sauPhut = 15, gioiHanTruoc = 5, gioiHanSau = 5 } = {}) {
+    const khoaChat = chuanTenChat(doanChat);
+    const moc = Number(luc);
+    if (!khoaChat || !Number.isFinite(moc) || moc <= 0) return { truoc: [], sau: [], vanBan: '' };
+    const tu = moc - Math.max(1, truocPhut) * 60000;
+    const den = moc + Math.max(1, sauPhut) * 60000;
+    const rows = moKho().prepare(`
+        SELECT nguoi_gui, cua_toi, noi_dung, COALESCE(NULLIF(gui_luc, 0), luc) AS ts
+        FROM tin
+        WHERE khoa_chat = ?
+          AND thu_hoi_luc IS NULL
+          AND COALESCE(NULLIF(gui_luc, 0), luc) BETWEEN ? AND ?
+        ORDER BY COALESCE(NULLIF(gui_luc, 0), luc) ASC, id ASC
+        LIMIT 80
+    `).all(khoaChat, tu, den);
+
+    const laPlaceholderAnh = (s) => /^\[?(?:\d+\s+)?(?:hinh anh|anh|image|photo)\]?$/i.test(khongDau(s || '').trim());
+    const pad2 = n => String(n).padStart(2, '0');
+    const fmt = (t) => {
+        const dt = new Date(t.luc);
+        return `[${pad2(dt.getHours())}:${pad2(dt.getMinutes())} ${pad2(dt.getDate())}/${pad2(dt.getMonth() + 1)}] ${t.nguoiGui}: ${t.noiDung}`;
+    };
+
+    const truoc = [];
+    const sau = [];
+    for (const r of rows) {
+        const nd = String(r.noi_dung || '').replace(/\s+/g, ' ').trim();
+        if (!nd || laPlaceholderAnh(nd)) continue;
+        const item = { nguoiGui: r.cua_toi ? 'Tôi' : (r.nguoi_gui || '?'), noiDung: nd.slice(0, 300), luc: Number(r.ts) || moc };
+        if (item.luc <= moc) truoc.push(item);
+        else sau.push(item);
+    }
+    const gTruoc = truoc.slice(-Math.max(1, gioiHanTruoc));
+    const gSau = sau.slice(0, Math.max(1, gioiHanSau));
+    const vanBan = [
+        gTruoc.length ? `Tin nhắn trước đó:\n${gTruoc.map(fmt).join('\n')}` : '',
+        gSau.length ? `Tin nhắn ngay sau đó:\n${gSau.map(fmt).join('\n')}` : ''
+    ].filter(Boolean).join('\n\n');
+    return { truoc: gTruoc, sau: gSau, vanBan };
 }
 
 // ---------- Tin bị cắt "…" → bản đủ (src/docdu.js, đọc bù) ----------

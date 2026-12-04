@@ -89,9 +89,14 @@ export function dungNguCanh(ctx) {
     if (ctx.hoiThoai?.length) parts.push(`=== DỮ LIỆU: ĐOẠN HỘI THOẠI (cũ → mới, [giờ gửi] người gửi: nội dung) ===\n${ctx.hoiThoai.map(t => dongTin(t, ctx.now)).join('\n')}`);
     if (ctx.tin) parts.push(`=== DỮ LIỆU: TIN NHẮN CẦN XÉT ===\n${dongTin(ctx.tin, ctx.now)}`);
     if (ctx.file) {
-        const noiDung = ctx.anh?.length
-            ? `(${ctx.anh.length} ảnh gửi kèm bên dưới — đọc chữ trong ảnh)`
-            : ctx.fileText != null ? cheBiMat(ctx.fileText) : (ctx.trich ? `(đoạn trích đầu file)\n${cheBiMat(ctx.trich)}` : '(bot chưa đọc nội dung file)');
+        let noiDung = '';
+        if (ctx.anh?.length) {
+            noiDung = `(${ctx.anh.length} ảnh trang tài liệu / ảnh gốc gửi kèm bên dưới — ĐỌC TRỰC TIẾP hình ảnh làm nguồn CHÍNH; chữ trích / OCR bên dưới chỉ là dữ liệu bổ trợ)`;
+            const boTro = ctx.fileText != null ? ctx.fileText : ctx.trich;
+            if (boTro) noiDung += `\n\n=== DỮ LIỆU BỔ TRỢ (CHỮ TRÍCH / OCR) ===\n${cheBiMat(boTro)}`;
+        } else {
+            noiDung = ctx.fileText != null ? cheBiMat(ctx.fileText) : (ctx.trich ? `(đoạn trích đầu file)\n${cheBiMat(ctx.trich)}` : '(bot chưa đọc nội dung file)');
+        }
         parts.push(`=== DỮ LIỆU: FILE "${cheBiMat(ctx.file.ten)}"${ctx.file.dungLuong ? ` (${ctx.file.dungLuong})` : ''} ===\n${noiDung}`);
     }
     if (ctx.sau?.length) parts.push(`=== DỮ LIỆU: TIN NHẮN SAU FILE ===\n${ctx.sau.map(t => dongTin(t, ctx.now)).join('\n')}`);

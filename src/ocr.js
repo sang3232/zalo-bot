@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
+import { getOcrModelsDir } from './paths.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PY_LOCAL_OCR = path.resolve(__dirname, '../tools/ocr_local.py');
@@ -28,7 +29,7 @@ export function chayPythonJson(scriptPath, args = [], { label = path.basename(sc
             timeout,
             maxBuffer: 64 * 1024 * 1024,
             windowsHide: true,
-            env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8', ZALOBOT_OCR_MODELS_DIR: getOcrModelsDir() }
         }, (err, stdout, stderr) => {
             if (err) {
                 const msg = String(stderr || err.message || '');

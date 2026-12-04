@@ -270,16 +270,27 @@ try {
             return listTxt.includes('Mục rác đang trống') && cnt === 0;
         }, null, { timeout: 5000 });
 
-        test('Playwright Web UI: toggle-junk hoạt động, gom ảnh không chữ, tab Mục rác, khôi phục & dọn sạch mục rác',
+        // 6) Quay lại Kho file chính & bấm "Đọc lại kèm ngữ cảnh" → POST /api/files/reread-all hoạt động
+        await page.click('#fileTabMain', { timeout: 5000 });
+        await page.waitForSelector('#filesRereadContext', { timeout: 5000 });
+        const [rereadResp] = await Promise.all([
+            page.waitForResponse(r => r.url().endsWith('/api/files/reread-all') && r.request().method() === 'POST', { timeout: 5000 }),
+            page.click('#filesRereadContext', { timeout: 5000 })
+        ]);
+        const rereadJson = await rereadResp.json().catch(() => ({}));
+
+        test('Playwright Web UI: toggle-junk hoạt động, gom ảnh không chữ, tab Mục rác, khôi phục, dọn sạch & nút đọc lại kèm ngữ cảnh',
             [
                 trashText?.includes('extra_rac_2.txt') && trashText?.includes('anh_khong_chu_ui.png'),
                 trashBarInfo?.includes('mục không quan trọng'),
                 khofile.layFile(fExtra2)?.trangThai !== 'rac',
                 fs.existsSync(pAnhKhongChu2),
                 khofile.layFile(fAnhKhongChu2),
+                rereadResp.status(),
+                !!rereadJson?.ok,
                 uiErrors
             ],
-            [true, true, true, false, null, []]);
+            [true, true, true, false, null, 200, true, []]);
 
         await uiCtx.close();
         await browser.close();
@@ -292,6 +303,7 @@ try {
 }
 
 flushPending();
+khofile.dungKhoFile();
 kho.dongKho();
 try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* bỏ */ }
 ketThuc();

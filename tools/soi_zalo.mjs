@@ -1,20 +1,19 @@
 // Soi cấu trúc Zalo Web bằng phiên của bot — CHỈ lấy khung trang (thẻ, class, nút), chữ tin nhắn bị che.
-//   npm run soi-zalo              (kết quả trong logs/soi_zalo/)
+//   npm run soi-zalo              (kết quả trong <ZALOBOT_HOME>/logs/soi_zalo/)
 //   node tools/soi_zalo.mjs <thư_mục_ra>
 // Dùng khi Zalo đổi giao diện và bot không bắt được tin: so kết quả với bộ chọn SEL trong src/listener.js.
 // Không chụp màn hình, không tải file, chỉ mở chat "Cloud của tôi" / "My Documents" (chat với chính mình).
 // TẮT bot trước khi chạy: hai trình duyệt không dùng chung được thư mục user_data.
+import '../src/env.js';
 import { createRequire } from 'module';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { getLogDir, getUserDataDir } from '../src/paths.js';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
-const OUT = path.resolve(process.argv[2] || path.join(__dirname, '../logs/soi_zalo'));
+const OUT = path.resolve(process.argv[2] || path.join(getLogDir(), 'soi_zalo'));
 fs.mkdirSync(OUT, { recursive: true });
 const logFile = path.join(OUT, 'soi.log');
 const log = (s) => {
@@ -186,7 +185,9 @@ function soiTrang({ viec, tenChat }) {
 }
 
 // ───────────── chạy ─────────────
-const ctx = await chromium.launchPersistentContext(path.resolve(__dirname, '../user_data'), {
+const userDataDir = getUserDataDir();
+log(`Dữ liệu phiên (user_data): ${userDataDir}`);
+const ctx = await chromium.launchPersistentContext(userDataDir, {
     channel: process.env.BROWSER_CHANNEL || undefined,
     headless: false,
     viewport: { width: 1280, height: 800 },

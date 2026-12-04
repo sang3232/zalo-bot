@@ -38,6 +38,8 @@ const trangThaiNoiBoMoi = () => ({
     hoiPhucCuoi: null,
     kiemTraCuoi: null,
     doTreMs: null,
+    doTreTbMs: null,
+    mangTrinhDuyet: null,
     lyDo: 'Đang kiểm tra kết nối Internet',
     chiTiet: '',
     lanLoi: 0,
@@ -45,6 +47,64 @@ const trangThaiNoiBoMoi = () => ({
     lanNhac: 0,
     nhacCuoi: 0
 });
+
+/**
+ * Quy đổi độ trễ thực tế + thông tin kết nối trình duyệt thành mức tốc độ mạng & hệ số co giãn thời gian chờ.
+ * Hệ số < 1 khi mạng nhanh (rút ngắn thời gian chờ cứng), > 1 khi mạng chậm/chập chờn (tăng đệm an toàn).
+ */
+export function tinhNhipMang(nguon = null) {
+    const s = nguon || { trangThai: 'checking', doTreMs: null, doTreTbMs: null, mangTrinhDuyet: null };
+    if (s.trangThai === 'offline' || s.trangThai === 'zalo_down') {
+        return { muc: 'mat_mang', nhan: 'Mất kết nối', heSo: 2, rttMs: null };
+    }
+    const ms = typeof s.doTreMs === 'number' && Number.isFinite(s.doTreMs) ? Math.max(0, Math.round(s.doTreMs)) : null;
+    const tb = typeof s.doTreTbMs === 'number' && Number.isFinite(s.doTreTbMs) ? Math.max(0, Math.round(s.doTreTbMs)) : null;
+    let rttProbe = null;
+    if (tb != null && ms != null) {
+        rttProbe = (ms > tb * 1.8 && ms > 250) ? Math.round(tb * 0.4 + ms * 0.6) : Math.round(tb * 0.65 + ms * 0.35);
+    } else {
+        rttProbe = tb ?? ms;
+    }
+
+    const conn = s.mangTrinhDuyet;
+    const floorTheoLoai = conn?.effectiveType === 'slow-2g' ? 950
+        : (conn?.effectiveType === '2g' ? 680 : (conn?.effectiveType === '3g' ? 320 : null));
+    const browserRtt = conn && typeof conn.rtt === 'number' && conn.rtt >= 250 ? conn.rtt : null;
+    const floorTrinhDuyet = floorTheoLoai != null && browserRtt != null
+        ? Math.max(floorTheoLoai, browserRtt)
+        : (floorTheoLoai ?? browserRtt);
+    const rttMs = rttProbe != null
+        ? (floorTrinhDuyet != null ? Math.max(rttProbe, floorTrinhDuyet) : rttProbe)
+        : floorTrinhDuyet;
+
+    if (rttMs == null) return { muc: 'chua_ro', nhan: 'Chưa đo', heSo: 1, rttMs: null };
+
+    let muc = 'binh_thuong';
+    let nhan = 'Ổn định';
+    let heSo = 1;
+    if (rttMs <= 60) {
+        muc = 'rat_nhanh';
+        nhan = 'Rất nhanh';
+        heSo = 0.45;
+    } else if (rttMs <= 120) {
+        muc = 'nhanh';
+        nhan = 'Nhanh';
+        heSo = 0.45 + ((rttMs - 60) / 60) * 0.25;
+    } else if (rttMs <= 280) {
+        muc = 'binh_thuong';
+        nhan = 'Ổn định';
+        heSo = 0.70 + ((rttMs - 120) / 160) * 0.30;
+    } else if (rttMs <= 650) {
+        muc = 'cham';
+        nhan = 'Hơi chậm';
+        heSo = 1.00 + ((rttMs - 280) / 370) * 0.55;
+    } else {
+        muc = 'rat_cham';
+        nhan = 'Chậm';
+        heSo = Math.min(2.2, 1.55 + ((rttMs - 650) / 900) * 0.65);
+    }
+    return { muc, nhan, heSo: Math.round(heSo * 100) / 100, rttMs };
+}
 
 const rutGonTrangThai = (s) => ({
     trangThai: s.trangThai,
@@ -56,6 +116,8 @@ const rutGonTrangThai = (s) => ({
     hoiPhucCuoi: s.hoiPhucCuoi,
     kiemTraCuoi: s.kiemTraCuoi,
     doTreMs: s.doTreMs,
+    doTreTbMs: s.doTreTbMs ?? null,
+    nhipCho: tinhNhipMang(s),
     lyDo: s.lyDo,
     chiTiet: s.chiTiet
 });
@@ -79,6 +141,8 @@ export function xetKetNoi(truoc, mau = {}, now = Date.now()) {
     if (brOnline !== null) s.trinhDuyetOnline = brOnline;
     s.zaloBaoMatMang = bannerOffline;
 
+    if (mau.mangTrinhDuyet !== undefined) s.mangTrinhDuyet = mau.mangTrinhDuyet || null;
+
     // 1. Có Internet & Zalo OK (và trình duyệt không báo mất mạng hoàn toàn)
     if (zaloOk === true && brOnline !== false) {
         const truocMat = s.trangThai === 'offline' || s.trangThai === 'zalo_down' || s.daBao;
@@ -87,7 +151,16 @@ export function xetKetNoi(truoc, mau = {}, now = Date.now()) {
         s.trangThai = 'online';
         s.coInternet = true;
         s.ketNoiZalo = true;
-        s.doTreMs = typeof mau.doTreMs === 'number' ? Math.max(0, Math.round(mau.doTreMs)) : s.doTreMs;
+        if (typeof mau.doTreMs === 'number' && Number.isFinite(mau.doTreMs)) {
+            const rawMs = Math.max(0, Math.round(mau.doTreMs));
+            s.doTreMs = rawMs;
+            if (s.doTreTbMs == null) {
+                s.doTreTbMs = rawMs;
+            } else {
+                const alpha = (rawMs > s.doTreTbMs * 1.8 && rawMs > 250) ? 0.65 : 0.4;
+                s.doTreTbMs = Math.round(s.doTreTbMs * (1 - alpha) + rawMs * alpha);
+            }
+        }
         s.lyDo = bannerOffline ? 'Zalo Web đang hiện cảnh báo mất kết nối' : 'Kết nối Internet ổn định';
         s.chiTiet = loiText;
         s.lanLoi = 0;
@@ -121,6 +194,7 @@ export function xetKetNoi(truoc, mau = {}, now = Date.now()) {
     const matHanNgay = brOnline === false && (zaloOk === false || bannerOffline);
     s.lanLoi = matHanNgay ? Math.max(2, loiMoi) : loiMoi;
     s.doTreMs = null;
+    s.doTreTbMs = null;
 
     const chiZaloLoi = zaloOk === false && internetOk === true && brOnline !== false;
     const trangThaiLoi = chiZaloLoi ? 'zalo_down' : 'offline';
@@ -262,6 +336,26 @@ export async function quanSatMangTrang(page) {
     }
 }
 
+async function docKetNoiTrinhDuyet(page) {
+    if (!page || page.isClosed?.()) return null;
+    try {
+        return await Promise.race([
+            page.evaluate(() => {
+                const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+                if (!c) return null;
+                return {
+                    effectiveType: typeof c.effectiveType === 'string' ? c.effectiveType : '',
+                    rtt: typeof c.rtt === 'number' && Number.isFinite(c.rtt) ? Math.round(c.rtt) : null,
+                    downlink: typeof c.downlink === 'number' && Number.isFinite(c.downlink) ? Math.round(c.downlink * 10) / 10 : null
+                };
+            }),
+            new Promise(ok => setTimeout(() => ok(null), 1500))
+        ]);
+    } catch {
+        return null;
+    }
+}
+
 // ---------- Vòng đời bộ giám sát ----------
 
 let trang = null;
@@ -274,6 +368,7 @@ let lanKiemThuCongCuoi = 0;
 let tuyChon = {
     chuKyMs: CHU_KY_BINH_THUONG_MS,
     chuKyMatMs: CHU_KY_MAT_MANG_MS,
+    coChuKyRieng: false,
     onTrangThaiDoi: null,
     onHoiPhucSauMatMang: null
 };
@@ -285,10 +380,29 @@ const trangThaiKhac = (a, b) => a.trangThai !== b.trangThai
     || !!a.zaloBaoMatMang !== !!b.zaloBaoMatMang
     || a.lyDo !== b.lyDo
     || a.matTuLuc !== b.matTuLuc
-    || a.hoiPhucCuoi !== b.hoiPhucCuoi;
+    || a.hoiPhucCuoi !== b.hoiPhucCuoi
+    || tinhNhipMang(a).muc !== tinhNhipMang(b).muc
+    || Math.abs((a.doTreMs ?? -1) - (b.doTreMs ?? -1)) >= 40;
+
+function dongBoHeSoTrang() {
+    if (!trang || trang.isClosed?.()) return;
+    let batDong = true;
+    let giuThuHoiWeb = true;
+    try {
+        const ax = loadConfig().anDaXem || {};
+        batDong = ax.thoiGianChoDong !== false;
+        giuThuHoiWeb = ax.giuTinThuHoiTrenWeb !== false;
+    } catch { /* mặc định bật */ }
+    const hs = batDong ? tinhNhipMang(trangThai).heSo : 1;
+    trang.evaluate(({ h, giu }) => {
+        window.__zbHeSoChoMang = h;
+        window.__zbGiuTinThuHoiWeb = giu;
+    }, { h: hs, giu: giuThuHoiWeb }).catch(() => {});
+}
 
 function phatTrangThai() {
     const snap = layTrangThaiMang();
+    dongBoHeSoTrang();
     bus.emit('mang', snap);
     try { tuyChon.onTrangThaiDoi?.(snap); } catch { /* bỏ */ }
 }
@@ -304,7 +418,11 @@ function henKiemTra(ms) {
 
 function lenLichTiepTheo() {
     if (!chuKyTimer) return;
-    const ms = dangMatInternet() ? (tuyChon.chuKyMatMs || CHU_KY_MAT_MANG_MS) : (tuyChon.chuKyMs || CHU_KY_BINH_THUONG_MS);
+    const nhip = tinhNhipMang(trangThai);
+    let ms = dangMatInternet() ? (tuyChon.chuKyMatMs || CHU_KY_MAT_MANG_MS) : (tuyChon.chuKyMs || CHU_KY_BINH_THUONG_MS);
+    if (!tuyChon.coChuKyRieng && !dangMatInternet() && (nhip.muc === 'cham' || nhip.muc === 'rat_cham')) {
+        ms = Math.min(ms, 12000);
+    }
     clearTimeout(chuKyTimer);
     chuKyTimer = setTimeout(async () => {
         await kiemTraMangNgay().catch(() => {});
@@ -359,9 +477,10 @@ export async function kiemTraMangNgay({ buoc = false } = {}) {
 
     dangKiem = (async () => {
         const p = trang && !trang.isClosed?.() ? trang : null;
-        const [zaloProbe, pgObs] = await Promise.all([
+        const [zaloProbe, pgObs, connObs] = await Promise.all([
             Promise.resolve().then(() => thamDo.zalo()).catch(e => ({ ok: false, ms: null, loi: e?.message || 'Lỗi kiểm tra' })),
-            p ? quanSatMangTrang(p) : Promise.resolve({ trinhDuyetOnline: null, zaloBaoMatMang: false })
+            p ? quanSatMangTrang(p) : Promise.resolve({ trinhDuyetOnline: null, zaloBaoMatMang: false }),
+            p ? docKetNoiTrinhDuyet(p) : Promise.resolve(null)
         ]);
 
         let internetProbe = { ok: null, loi: '' };
@@ -376,9 +495,11 @@ export async function kiemTraMangNgay({ buoc = false } = {}) {
             trinhDuyetOnline: pgObs.trinhDuyetOnline,
             zaloBaoMatMang: pgObs.zaloBaoMatMang,
             doTreMs: zaloProbe.ok ? zaloProbe.ms : null,
+            mangTrinhDuyet: connObs,
             loi: zaloProbe.loi || internetProbe.loi || ''
         });
         trangThai = kq.trangThai;
+        dongBoHeSoTrang();
         if (kq.viec.length || trangThaiKhac(truoc, trangThai)) {
             phatTrangThai();
         }
@@ -448,8 +569,14 @@ export async function ganTrangMang(page) {
         window.addEventListener('online', () => window.__zbSuKienMang?.(true));
     }).catch(() => {});
 
-    page.on('load', () => { if (trang === page) ganBrowserHook(); });
+    page.on('load', () => {
+        if (trang === page) {
+            ganBrowserHook();
+            dongBoHeSoTrang();
+        }
+    });
     await ganBrowserHook();
+    dongBoHeSoTrang();
     kiemTraMangNgay({ buoc: true }).catch(() => {});
 }
 
@@ -488,11 +615,62 @@ export function dangMatInternet() {
     return trangThai.trangThai === 'offline' || trangThai.trangThai === 'zalo_down';
 }
 
+/**
+ * Quy đổi khoảng chờ cơ sở (ms) theo tốc độ mạng hiện tại (bật qua config.anDaXem.thoiGianChoDong).
+ * @param {number} coSoMs
+ * @param {{ minMs?: number, maxMs?: number, heSo?: number, bat?: boolean }} [opts]
+ */
+export function thoiGianChoDong(coSoMs, { minMs, maxMs, heSo, bat } = {}) {
+    const coSo = Math.max(0, Number(coSoMs) || 0);
+    if (!coSo) return 0;
+    let dangBat = true;
+    if (typeof bat === 'boolean') {
+        dangBat = bat;
+    } else {
+        try { dangBat = loadConfig().anDaXem?.thoiGianChoDong !== false; } catch { dangBat = true; }
+    }
+    if (!dangBat) return coSo;
+    const hs = typeof heSo === 'number' && Number.isFinite(heSo) ? heSo : tinhNhipMang(trangThai).heSo;
+    const thap = minMs != null ? Math.max(0, minMs) : Math.round(coSo * 0.45);
+    const cao = maxMs != null ? Math.max(thap, maxMs) : Math.round(coSo * 2.2);
+    return Math.min(cao, Math.max(thap, Math.round(coSo * hs)));
+}
+
+/**
+ * Chờ điều kiện DOM / tác vụ đạt sớm (thoát ngay khi `kiemTraFn()` trả về giá trị truthy), với hạn tối đa tự co giãn theo mạng.
+ * @template T
+ * @param {() => Promise<T>|T} kiemTraFn
+ * @param {{ coSoMs?: number, minMs?: number, maxMs?: number, toiThieuMs?: number, buocMs?: number, heSo?: number }} [opts]
+ * @returns {Promise<T|false>}
+ */
+export async function choDieuKien(kiemTraFn, { coSoMs = 1500, minMs, maxMs, toiThieuMs = 0, buocMs = 120, heSo } = {}) {
+    const toiDa = thoiGianChoDong(coSoMs, { minMs, maxMs, heSo });
+    const ngu = (ms) => new Promise(r => setTimeout(r, ms));
+    const t0 = Date.now();
+    if (toiThieuMs > 0) {
+        const choDau = Math.min(toiDa, thoiGianChoDong(toiThieuMs, {
+            minMs: Math.min(toiDa, Math.round(toiThieuMs * 0.45)),
+            maxMs: Math.min(toiDa, Math.round(toiThieuMs * 1.8)),
+            heSo
+        }));
+        if (choDau > 0) await ngu(choDau);
+    }
+    while (true) {
+        let kq = false;
+        try { kq = await kiemTraFn(); } catch { kq = false; }
+        if (kq) return kq;
+        const conLai = toiDa - (Date.now() - t0);
+        if (conLai <= 0) return false;
+        await ngu(Math.min(buocMs, conLai));
+    }
+}
+
 export function khoiDongGiamSatMang(opts = {}) {
     dungGiamSatMang();
     tuyChon = {
         chuKyMs: opts.chuKyMs || CHU_KY_BINH_THUONG_MS,
         chuKyMatMs: opts.chuKyMatMs || CHU_KY_MAT_MANG_MS,
+        coChuKyRieng: !!opts.chuKyMs,
         onTrangThaiDoi: opts.onTrangThaiDoi || null,
         onHoiPhucSauMatMang: opts.onHoiPhucSauMatMang || null
     };

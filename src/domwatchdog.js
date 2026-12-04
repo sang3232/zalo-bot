@@ -149,12 +149,16 @@ export async function kiemTraSucKhoeDOM(page) {
 
             const url = window.location.href;
             const laZalo = url.includes('zalo.me') || url.includes('zalo_mau.html') || url.includes('127.0.0.1');
+            const coQR = !!document.querySelector('#qrcode, .qrcode, .login-qr, [data-translate-inner*="QR" i]');
+            const dangOTrangDangNhap = /^https?:\/\/id\.zalo\.me(?:[/?#:]|$)/i.test(url)
+                || (coQR && !document.querySelector('#conversationList, [data-id="div_TabMsg_ThrdList"], .msg-item'));
 
             return {
                 chiTiet,
                 diemSo: Math.round((diem / Math.max(1, tongTrongSo)) * 100),
                 coChuaDoc,
-                laZalo
+                laZalo,
+                dangOTrangDangNhap
             };
         }, BO_CHON_THEO_DOI);
 
@@ -163,10 +167,20 @@ export async function kiemTraSucKhoeDOM(page) {
         const thieuPhuTro = ketQuaTrang.chiTiet.filter(x => !x.khop && x.mucDo === 'auxiliary').map(x => x.ten);
         const soBoChonKhop = ketQuaTrang.chiTiet.filter(x => x.khop).length;
 
+        const KHUNG_CHAT_SEL = ['tieuDe', 'khungTinNhan', 'tinNhan'];
+        const DANH_SACH_SEL = ['danhSachHoiThoai', 'hoiThoai'];
+        const danhSachConDu = !DANH_SACH_SEL.some(t => thieuTrongYeu.includes(t));
+        const thieuCaKhungChat = KHUNG_CHAT_SEL.every(t => thieuTrongYeu.includes(t));
+
         let trangThai = 'ok';
         let canhBao = '';
 
-        if (thieuTrongYeu.length > 0 || ketQuaTrang.diemSo < 50) {
+        if (ketQuaTrang.dangOTrangDangNhap) {
+            trangThai = 'chua_dang_nhap';
+        } else if (danhSachConDu && thieuCaKhungChat) {
+            // Màn hình chào / vừa tải lại khi chưa mở đoạn chat nào: danh sách hội thoại vẫn đọc bình thường
+            trangThai = 'chua_mo_chat';
+        } else if (thieuTrongYeu.length > 0 || ketQuaTrang.diemSo < 50) {
             trangThai = 'dom_changed';
             canhBao = `⚠️ Nghi Zalo Web đổi giao diện: thiếu bộ chọn trọng yếu (${thieuTrongYeu.join(', ')}). Cần chạy 'npm run soi-zalo' để cập nhật.`;
         } else if (thieuQuanTrong.length > 0 || ketQuaTrang.diemSo < 80) {
@@ -175,7 +189,7 @@ export async function kiemTraSucKhoeDOM(page) {
         }
 
         baoCaoGanNhat = {
-            ok: trangThai === 'ok',
+            ok: trangThai === 'ok' || trangThai === 'chua_mo_chat',
             trangThai,
             diem: ketQuaTrang.diemSo,
             thieuTrongYeu,
@@ -189,7 +203,7 @@ export async function kiemTraSucKhoeDOM(page) {
             lucKiemTra: Date.now()
         };
 
-        if (trangThai !== 'ok') {
+        if (trangThai === 'dom_changed' || trangThai === 'degraded') {
             logger.warn(`[DOM Watchdog] ${canhBao}`);
         }
 

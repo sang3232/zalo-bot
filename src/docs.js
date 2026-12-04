@@ -13,9 +13,10 @@ import { logger } from './logger.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PY_HELPER = path.resolve(__dirname, '../tools/doc_text.py');
 
-const TEXT_EXT = new Set(['txt', 'csv', 'tsv', 'md', 'json', 'log']);
-const OFFICE_EXT = new Set(['pdf', 'docx', 'xlsx', 'xls', 'pptx']);   // .xls cần gói Python xlrd
-const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp']);
+export const TEXT_EXT = new Set(['txt', 'csv', 'tsv', 'md', 'json', 'log']);
+export const OFFICE_EXT = new Set(['pdf', 'docx', 'xlsx', 'xls', 'pptx']);   // .xls cần gói Python xlrd
+export const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp']);
+const MIME_ANH = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', bmp: 'image/bmp' };
 const MAX_SCAN_IMAGES = 10;
 export const MAX_TEXT_CHARS = 200000;
 
@@ -136,6 +137,58 @@ export async function anhTrangQuet(filePath, toiDa = 3) {
     try {
         const r = await chayPython(filePath, imgDir);
         return { anh: (r.images || []).slice(0, toiDa), don };
+    } catch (e) {
+        don();
+        throw e;
+    }
+}
+
+/**
+ * Kết xuất tài liệu (.pdf, .docx, .xlsx, .xls, .pptx, hoặc văn bản) thành loạt ảnh ghép từng trang/phần (tối đa `maxAnh`)
+ * kèm chữ trích xuất bổ trợ — dùng để giao cho AI Vision (Bonsai / OpenRouter) đọc trực quan như con người.
+ * Luôn gọi `don()` trong `finally` để xoá thư mục ảnh tạm.
+ * @returns {Promise<{ ok: boolean, loai?: string, anh: { b64: string, mime: string, path: string }[], text?: string, soTrang?: number, ghiChu?: string, don: () => void }>}
+ */
+export async function taoAnhTaiLieu(filePath, { maxAnh = 4, maxMB = 20 } = {}) {
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    const nopDon = () => {};
+    if (!docDuocKhong(filePath)) return { ok: false, anh: [], ghiChu: `không đọc loại file .${ext}`, don: nopDon };
+    const size = fs.statSync(filePath).size;
+    if (size > maxMB * 1024 * 1024) {
+        return { ok: false, anh: [], ghiChu: `file ${(size / 1048576).toFixed(1)} MB, quá giới hạn ${maxMB} MB`, don: nopDon };
+    }
+    if (IMAGE_EXT.has(ext)) {
+        const mime = MIME_ANH[ext] || 'image/png';
+        return {
+            ok: true,
+            loai: 'anh',
+            anh: [{ b64: fs.readFileSync(filePath).toString('base64'), mime, path: filePath }],
+            text: '',
+            don: nopDon
+        };
+    }
+
+    const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-docimg-'));
+    const don = () => { try { fs.rmSync(imgDir, { recursive: true, force: true }); } catch { /* bỏ */ } };
+    try {
+        const r = await chayPythonJson(PY_HELPER, [filePath, imgDir, '--render-pages', String(Math.max(1, Math.min(8, Number(maxAnh) || 4)))], {
+            label: 'doc_text.py --render-pages',
+            timeout: 120000
+        });
+        const dsPath = Array.isArray(r.page_images) ? r.page_images : [];
+        const anh = dsPath
+            .filter(p => p && fs.existsSync(p))
+            .slice(0, maxAnh)
+            .map(p => ({ b64: fs.readFileSync(p).toString('base64'), mime: 'image/png', path: p }));
+        return {
+            ok: true,
+            loai: ext,
+            anh,
+            text: String(r.text || '').slice(0, MAX_TEXT_CHARS),
+            soTrang: r.pages ?? undefined,
+            ghiChu: r.note || '',
+            don
+        };
     } catch (e) {
         don();
         throw e;

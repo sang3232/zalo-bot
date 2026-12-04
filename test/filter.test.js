@@ -1,4 +1,16 @@
-import { evaluateMessage, classifyMessage, laTinThuHoi } from '../src/filter.js';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+// Cô lập cấu hình & thư mục tạm để không đọc config thật hay tạo file rác trong ZALOBOT_HOME
+const _tmpFilter = fs.mkdtempSync(path.join(os.tmpdir(), 'zalobot-filter-'));
+process.env.ZALOBOT_DATA_DIR = path.join(_tmpFilter, 'data');
+process.env.ZALOBOT_LOG_DIR = path.join(_tmpFilter, 'logs');
+process.env.ZALOBOT_CONFIG = path.join(_tmpFilter, 'config.json');
+fs.copyFileSync(new URL('../config/config.example.json', import.meta.url), process.env.ZALOBOT_CONFIG);
+process.on('exit', () => { try { fs.rmSync(_tmpFilter, { recursive: true, force: true }); } catch {} });
+
+const { evaluateMessage, classifyMessage, laTinThuHoi } = await import('../src/filter.js');
 
 console.log('🧪 Bắt đầu kiểm thử toàn diện bộ lọc tin nhắn...\n');
 

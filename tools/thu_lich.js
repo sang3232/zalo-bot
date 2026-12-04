@@ -1,7 +1,7 @@
 // Thử quy trình lên lịch trên MỘT file trong máy, không cần mở Zalo:
 //   node tools/thu_lich.js <file> [--nguoi "Cô chủ nhiệm"] [--nhom "Lớp 10A1"] [--truoc "tin trước"] [--sau "tin sau"] [--luu]
 // Mặc định chỉ in kết quả GLM (không tạo công việc, không báo giao diện/Yuyuko). Thêm --luu để lên lịch thật.
-import 'dotenv/config';
+import '../src/env.js';
 import fs from 'fs';
 import path from 'path';
 import { xuLyFile, cauHinhLich } from '../src/autoplan.js';

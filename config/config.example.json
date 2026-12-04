@@ -164,6 +164,9 @@
     "tuMoChat": false,
     "docBu": true,
     "docDuTinBiCat": true,
+    "thoiGianChoDong": true,
+    "giuTinThuHoiTrenWeb": true,
+    "chongThuHoiCamDoc": true,
     "maxMoiGio": 20,
     "khongTuMo": [],
     "docBuGioiHan": {

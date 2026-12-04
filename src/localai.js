@@ -584,7 +584,7 @@ async function ensureServerRunning({ interactive = false, loai = 'chung' } = {})
                 if (!biTat) ghiLoiLlama(srv.exitCode, tailErr, args);
                 throw new Error(biTat
                     ? `Bonsai bị tắt giữa lúc nạp: ${state.dungGanNhat.lyDo}`
-                    : (() => { const t = tomTatLoiLlama(tailErr, srv.exitCode); return `Bonsai không nạp được: ${t.lyDo}${t.chiTiet ? ` — “${t.chiTiet}”` : ''} (chi tiết: logs/llama-server-loi.log)`; })());
+                    : (() => { const t = tomTatLoiLlama(tailErr, srv.exitCode); const loiLog = path.join(path.dirname(LOG_FILES.app), 'llama-server-loi.log'); return `Bonsai không nạp được: ${t.lyDo}${t.chiTiet ? ` — “${t.chiTiet}”` : ''} (chi tiết: ${loiLog})`; })());
             }
             try {
                 const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) });

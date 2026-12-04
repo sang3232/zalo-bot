@@ -83,6 +83,25 @@ try {
     const restoredReport = await kiemTraSucKhoeDOM(page);
     test('Sau khi khôi phục bộ chọn -> trạng thái trở lại ok', restoredReport.trangThai, 'ok');
 
+    // Màn hình chào khi chưa mở đoạn chat nào (còn danh sách hội thoại nhưng chưa có tieuDe/khungTinNhan/tinNhan)
+    await page.evaluate(() => {
+        const chatPane = document.getElementById('chatViewContainer');
+        window.__bakWatchdog = chatPane ? [chatPane, chatPane.parentNode, chatPane.nextSibling] : null;
+        chatPane?.remove();
+    });
+    const welcomeReport = await kiemTraSucKhoeDOM(page);
+    test('Mất cả 3 phần khung chat khi còn danh sách hội thoại → chua_mo_chat (không báo giả dom_changed)',
+        [welcomeReport.trangThai, welcomeReport.ok, welcomeReport.canhBao],
+        ['chua_mo_chat', true, '']);
+    await page.evaluate(() => {
+        if (window.__bakWatchdog) {
+            const [el, p, next] = window.__bakWatchdog;
+            if (p && !el.isConnected) p.insertBefore(el, next || null);
+        }
+        delete window.__bakWatchdog;
+    });
+    test('Khôi phục khung chat sau trạng thái chua_mo_chat -> ok', (await kiemTraSucKhoeDOM(page)).trangThai, 'ok');
+
     // ========================================================
     // 2. BẮT TIN GHIM (PINNED) VÀ BÌNH CHỌN (POLL)
     // ========================================================

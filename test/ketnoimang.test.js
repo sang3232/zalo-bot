@@ -105,6 +105,33 @@ test('Request bên thứ ba bị ERR_ABORTED → bỏ qua',
 test('Zalo Web gặp ERR_INTERNET_DISCONNECTED → nhận diện là lỗi mạng thật',
     km.ghiNhanLoiRequestTrang({ url: 'https://chat.zalo.me/api/login', failure: 'net::ERR_INTERNET_DISCONNECTED' }),
     true);
+
+// ── 2b. Thời gian chờ động theo tốc độ mạng (tinhNhipMang, thoiGianChoDong, choDieuKien)
+const nhipRatNhanh = km.tinhNhipMang({ trangThai: 'online', doTreMs: 35, doTreTbMs: 35 });
+const nhipCham = km.tinhNhipMang({ trangThai: 'online', doTreMs: 650, doTreTbMs: 650 });
+const nhip3G = km.tinhNhipMang({ trangThai: 'online', doTreMs: 40, doTreTbMs: 40, mangTrinhDuyet: { effectiveType: '3g', rtt: 350 } });
+const nhipChuaDo = km.tinhNhipMang({ trangThai: 'checking', doTreMs: null, doTreTbMs: null });
+test('tinhNhipMang phân loại & co giãn hệ số chính xác (rất nhanh / chậm / 3G / chưa đo)',
+    [nhipRatNhanh.muc, nhipRatNhanh.heSo, nhipCham.muc, nhipCham.heSo, nhip3G.muc, nhip3G.heSo >= 1.1, nhipChuaDo.muc, nhipChuaDo.heSo],
+    ['rat_nhanh', 0.45, 'cham', 1.55, 'cham', true, 'chua_ro', 1]);
+
+test('thoiGianChoDong rút ngắn khi mạng nhanh, kéo dài khi mạng chậm & tôn trọng min/max/bat=false',
+    [
+        km.thoiGianChoDong(2500, { minMs: 800, maxMs: 6000, heSo: nhipRatNhanh.heSo, bat: true }),
+        km.thoiGianChoDong(2500, { minMs: 800, maxMs: 6000, heSo: nhipCham.heSo, bat: true }),
+        km.thoiGianChoDong(2500, { minMs: 800, maxMs: 6000, heSo: 0.2, bat: true }),
+        km.thoiGianChoDong(2500, { minMs: 800, maxMs: 6000, heSo: 0.45, bat: false })
+    ],
+    [1125, 3875, 800, 2500]);
+
+let lanDem = 0;
+const tSom0 = Date.now();
+const kqSom = await km.choDieuKien(() => (++lanDem >= 2 ? 'ok' : false), { coSoMs: 1500, minMs: 800, maxMs: 3000, buocMs: 30, heSo: 1 });
+const kqTre = await km.choDieuKien(() => false, { coSoMs: 90, minMs: 60, maxMs: 200, buocMs: 25, heSo: 1 });
+test('choDieuKien thoát sớm khi đạt điều kiện & trả false khi hết hạn',
+    [kqSom, Date.now() - tSom0 < 500, kqTre],
+    ['ok', true, false]);
+
 km.dungGiamSatMang();
 
 // ═══════════════════════════════════════════════════
@@ -267,18 +294,36 @@ if (browser) {
             const uiOnline = await uiPage.evaluate(() => ({
                 netTone: document.querySelector('#netDot')?.dataset.tone,
                 netText: document.querySelector('#netText')?.textContent,
-                botTone: document.querySelector('#botDot')?.dataset.tone
+                botTone: document.querySelector('#botDot')?.dataset.tone,
+                chkChoDong: document.querySelector('input[name="thoiGianChoDong"]')?.checked
             }));
-            test('Khôi phục mạng → ẩn banner, #netDot xanh, gọi callback đọc bù sau mất mạng, 0 lỗi UI',
+            test('Khôi phục mạng → ẩn banner, #netDot xanh, hiện hệ số chờ, callback đọc bù, 0 lỗi UI',
                 [
                     uiOnline.netTone,
                     uiOnline.netText?.includes('ổn định'),
+                    uiOnline.netText?.includes('chờ 0.45x'),
+                    uiOnline.chkChoDong,
                     uiOnline.botTone,
                     !!hoiPhucCalled && hoiPhucCalled.sauMs >= 60000,
                     logEv.thongBao.some(n => n.kind === 'co-mang'),
                     uiErrors
                 ],
-                ['ok', true, 'ok', true, true, []]);
+                ['ok', true, true, true, 'ok', true, true, []]);
+
+            // Mở tab Cài đặt và kiểm tra công tắc thời gian chờ động + lưu qua /api/config
+            await uiPage.click('button[data-view="settings"]', { timeout: 5000 });
+            const uiSwitch = await uiPage.locator('input[name="thoiGianChoDong"]').isChecked();
+            await uiPage.locator('label.switch:has(input[name="thoiGianChoDong"])').click({ timeout: 5000 });
+            const savedCfg = await httpJson({
+                port,
+                method: 'PUT',
+                path: '/api/config',
+                headers: { ...ck, 'Content-Type': 'application/json' },
+                body: { anDaXem: { thoiGianChoDong: false } }
+            });
+            test('Tắt thoiGianChoDong qua Cài đặt / /api/config → thoiGianChoDong trả lại đúng coSoMs',
+                [uiSwitch, savedCfg.status, savedCfg.json?.config?.anDaXem?.thoiGianChoDong, km.thoiGianChoDong(2500, { heSo: 0.45 })],
+                [true, 200, false, 2500]);
 
             await uiCtx.close();
         } finally {

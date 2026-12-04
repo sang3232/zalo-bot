@@ -6,8 +6,9 @@ import { coTheTuMo, choChanTu, ghiNhanKhongThayChan } from './andaxem.js';
 import { chuanTenChat, biCamDoc } from './camdoc.js';
 import { removeVietnameseTones } from './filter.js';
 import {
-    trangZalo, xepHang, moChatTheoTen, moChatCuaToi, tieuDeDangMo, lanChamCuoi, docAnhChatDangMo, taiFileChatDangMo
+    trangZalo, xepHang, moChatTheoTen, moChatCuaToi, tieuDeDangMo, lanChamCuoi, docAnhChatDangMo, taiFileChatDangMo, choKhungChatSanSang
 } from './autoplan.js';
+import { thoiGianChoDong, choDieuKien } from './ketnoimang.js';
 
 /**
  * Đọc bù khoảng bot vắng (Cài đặt → Ẩn "Đã xem" & tự mở chat → "Đọc bù", config.anDaXem.docBu).
@@ -104,14 +105,18 @@ async function cuonThanhBen(trang, len) {
 async function chatCoTinSau(trang, tu, soChat = Infinity, now = Date.now()) {
     const thay = new Map();
     await cuonThanhBen(trang, 'dau');
-    await nghi(300);
+    await nghi(thoiGianChoDong(300, { minMs: 140, maxMs: 700 }));
     for (let lan = 0; lan < CUON_THANH_BEN_AN_TOAN && thay.size < soChat * 2; lan++) {
         const ds = await docThanhBen(trang);
         for (const r of ds) if (!thay.has(r.ten)) thay.set(r.ten, { ...r, lucCuoi: lucTuNhanGio(r.gio, now) });
         const cuoi = ds.filter(r => !r.ghim).at(-1);
         if (cuoi && lucTuNhanGio(cuoi.gio, now) < tu) break;
+        const truocCuon = ds.map(r => r.ten).join('|');
         if (!await cuonThanhBen(trang, 'xuong')) break;
-        await nghi(500);
+        await choDieuKien(async () => {
+            const sau = (await docThanhBen(trang).catch(() => [])).map(r => r.ten).join('|');
+            return sau && sau !== truocCuon;
+        }, { coSoMs: 500, minMs: 200, maxMs: 1200, toiThieuMs: 120, buocMs: 100 });
     }
     await cuonThanhBen(trang, 'dau');
     return [...thay.values()].filter(c => c.lucCuoi >= tu);
@@ -137,7 +142,14 @@ export async function cuonChatToi(trang, tu, soTinToiDa = Infinity) {
             el = el || document.querySelector('#messageViewContainer');
             if (el) el.scrollTop = 0;
         });
-        await nghi(1200);
+        const daThem = await choDieuKien(async () => {
+            return await trang.evaluate((mocCu) => {
+                const ts = [...document.querySelectorAll('.chat-message[id^="bb_msg_id_"]')]
+                    .map(el => Number((el.id.match(/^bb_msg_id_(\d{13})/) || [])[1])).filter(Boolean);
+                return ts.length ? Math.min(...ts) < mocCu : false;
+            }, cuTruoc).catch(() => false);
+        }, { coSoMs: 1200, minMs: 500, maxMs: 3200, toiThieuMs: 160, buocMs: 110 });
+        if (daThem) await nghi(120);
     }
 }
 
@@ -155,7 +167,7 @@ async function docBuMotChat(trang, c, { tu, den, gh }) {
     const moc = Date.now();   // trước khi bấm: Zalo có thể gửi "đã xem" ngay lúc mở
     const ok = c.rieng ? await moChatCuaToi({ im: true }) : await moChatTheoTen(c.ten);
     if (!ok) return null;
-    await nghi(1500);
+    await choKhungChatSanSang(trang);
     await cuonChatToi(trang, tu, gh.soTinMoiChat);
     const tin = await trang.evaluate(() => (window.__zaloBotDocKhungChat ? window.__zaloBotDocKhungChat() : [])).catch(() => []);
     let soTin = 0;
@@ -199,7 +211,7 @@ async function docBuMotChat(trang, c, { tu, den, gh }) {
         logger.warn(`[Đọc bù] Lỗi khi lấy ảnh / file ở "${c.ten}": ${e.message}`);
     }
     // Đoạn chat có tin chưa đọc mà mở ra không thấy "đã xem" nào để chặn → có thể Zalo đổi cách gửi
-    const thayChan = await choChanTu(moc, 3000);
+    const thayChan = await choChanTu(moc, thoiGianChoDong(3000, { minMs: 2000, maxMs: 6500 }));
     if (!thayChan && c.chuaDoc && !c.rieng) ghiNhanKhongThayChan(c.ten);
     return { ten: c.ten, soTin, soSua, soAnh, soFile };
 }

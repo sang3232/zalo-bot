@@ -427,6 +427,12 @@ function renderStatus() {
     if (dom?.trangThai === 'ok') {
         domLabel = `DOM: Khớp ${dom.diem}%`;
         domTone = 'ok';
+    } else if (dom?.trangThai === 'chua_mo_chat') {
+        domLabel = 'DOM: Chờ mở chat';
+        domTone = 'ok';
+    } else if (dom?.trangThai === 'chua_dang_nhap') {
+        domLabel = 'DOM: Chờ đăng nhập';
+        domTone = 'muted';
     } else if (dom?.trangThai === 'degraded') {
         domLabel = `DOM: Cảnh báo (${dom.diem}%)`;
         domTone = 'warn';
@@ -455,15 +461,22 @@ function renderStatus() {
         netLabel = 'Internet: Có (Zalo lỗi)';
     } else if (mang?.trangThai === 'online') {
         netTone = 'ok';
-        netLabel = mang.doTreMs != null ? `Internet: ổn định (${mang.doTreMs} ms)` : 'Internet: ổn định';
+        const choDongBat = state.config?.anDaXem?.thoiGianChoDong !== false;
+        const heSoStr = choDongBat && mang.nhipCho?.heSo != null && mang.nhipCho.muc !== 'chua_ro'
+            ? ` · chờ ${mang.nhipCho.heSo}x` : '';
+        netLabel = mang.doTreMs != null ? `Internet: ổn định (${mang.doTreMs} ms${heSoStr})` : 'Internet: ổn định';
     }
     const netDotEl = $('#netDot');
     if (netDotEl) netDotEl.dataset.tone = netTone;
     const netTextEl = $('#netText');
     if (netTextEl) {
+        const choDongBat = state.config?.anDaXem?.thoiGianChoDong !== false;
+        const nhipText = mang?.nhipCho?.muc && mang.nhipCho.muc !== 'chua_ro'
+            ? `Tốc độ: ${mang.nhipCho.nhan} (${choDongBat ? `hệ số chờ động ${mang.nhipCho.heSo}x` : 'đang dùng mức cố định 1x'})` : '';
         netTextEl.textContent = netLabel;
         netTextEl.title = [
             mang?.lyDo,
+            nhipText,
             mang?.matTuLuc ? `Mất từ: ${formatTime(mang.matTuLuc)}` : '',
             mang?.kiemTraCuoi ? `Kiểm tra lúc: ${formatTime(mang.kiemTraCuoi)}` : '',
             mang?.chiTiet ? `Chi tiết: ${mang.chiTiet}` : ''
@@ -2748,6 +2761,35 @@ function storedMessageItem(t) {
 
 const msgSearch = { page: 1, limit: 30, tong: 0 };
 
+function camDocRecallItem(t) {
+    return h('li', { class: 'feed-item' },
+        h('div', { class: 'feed-meta' },
+            h('span', { class: 'feed-time' }, formatTime(t.thuHoiLuc)),
+            h('strong', {}, t.nguoiGui || '?'),
+            t.chat && t.chat !== t.nguoiGui ? h('span', { class: 'muted' }, `· ${t.chat}`) : null,
+            badge('Cấm đọc', 'tone-danger'),
+            h('span', { class: 'badge tone-warn' }, ico('undo'), 'Đã thu hồi')),
+        h('p', { class: 'feed-text is-recalled' }, t.noiDung || '[Hình ảnh]'),
+        Array.isArray(t.anh) && t.anh.length
+            ? imageGallery(t.anh.map((url, idx) => ({ ma: idx + 1, url, ten: `Ảnh thu hồi #${idx + 1}` })), { sender: t.nguoiGui, chat: t.chat, luc: t.thuHoiLuc, recalledAt: t.thuHoiLuc, compact: true })
+            : null);
+}
+
+async function loadCamDocRecalls(showBox) {
+    const box = $('#recalledCamDocBox');
+    const list = $('#recalledCamDocList');
+    if (!box || !list) return;
+    if (!showBox) { box.hidden = true; return; }
+    try {
+        const { items } = await api('GET', '/api/recalls/camdoc');
+        const ds = Array.isArray(items) ? items : [];
+        box.hidden = ds.length === 0;
+        list.replaceChildren(...ds.map(camDocRecallItem));
+    } catch {
+        box.hidden = true;
+    }
+}
+
 async function searchMessages(form, resetPage = false) {
     if (resetPage) msgSearch.page = 1;
     const limit = Math.max(10, Math.min(Number(field(form, 'limit')?.value) || 30, 200));
@@ -2763,6 +2805,7 @@ async function searchMessages(form, resetPage = false) {
     if (field(form, 'khan').checked) p.set('khan', '1');
     if (field(form, 'anh')?.checked) p.set('anh', '1');
     if (field(form, 'thuhoi').checked) p.set('thuhoi', '1');
+    loadCamDocRecalls(field(form, 'thuhoi').checked);
     p.set('limit', String(limit));
     p.set('offset', String(offset));
     const info = $('#msgSearchInfo');
@@ -3047,6 +3090,13 @@ function bindAgentEvents() {
         if (msgSearch.page * msgSearch.limit >= msgSearch.tong) return;
         msgSearch.page++;
         searchMessages($('#msgSearchForm'), false);
+    });
+    $('#clearCamDocRecallsBtn')?.addEventListener('click', async () => {
+        try {
+            await api('DELETE', '/api/recalls/camdoc');
+            await loadCamDocRecalls(false);
+            toast('Đã xoá danh sách tin thu hồi Cấm đọc', 'ok', 2500);
+        } catch (err) { toast(err.message, 'danger'); }
     });
 
     // Duyệt / Bỏ đề xuất (thẻ trong hội thoại và thẻ "Chờ bạn duyệt")
@@ -4330,6 +4380,21 @@ function bindFileEvents() {
             xong();
         }
     });
+    $('#filesRereadContext')?.addEventListener('click', async (e) => {
+        if (!confirm('Cho bot đọc lại các ảnh & file cũ bằng Vision trực tiếp kết hợp ngữ cảnh tin nhắn xung quanh để lọc meme/rác sang Mục rác?\n(Vẫn giữ kết quả tìm kiếm cũ trong lúc chờ và xử lý dần theo giới hạn lượt AI mỗi giờ.)')) return;
+        const xong = nutBan(e.currentTarget, 'Đang xếp hàng…');
+        try {
+            const r = await api('POST', '/api/files/reread-all', { phamVi: 'chua_vision' });
+            toast(r.daXepHang > 0
+                ? `Đã xếp ${r.daXepHang} file vào hàng chờ đọc lại kèm ngữ cảnh & lọc Mục rác`
+                : 'Tất cả file hợp lệ đã được đọc bằng Vision + ngữ cảnh rồi', 'ok', 5000);
+            await loadFiles(false);
+        } catch (err) {
+            toast(err.message, 'danger', 6000);
+        } finally {
+            xong();
+        }
+    });
     $('#fileList').addEventListener('toggle', (e) => {
         const d = e.target;
         if (!d?.dataset?.fileText) return;
@@ -4646,6 +4711,7 @@ function fillSettings(config) {
     set('localAiOpenrouterWhenPaused', la.openrouterKhiDung || 'khan_cap');
     set('localAiBinPath', la.binPath || '');
     set('localAiModelPath', la.modelPath || '');
+    set('localAiMmprojPath', la.mmprojPath || '');
     check('localAiChanGame', la.chanKhiChoiGame !== false);
     check('localAiChanMatSac', la.chanKhiMatSac !== false);
     check('localAiChanTietKiemPin', la.chanKhiTietKiemPin !== false);
@@ -4716,6 +4782,9 @@ function fillSettings(config) {
     check('tuMoChat', !!config.anDaXem?.tuMoChat);
     check('docBu', config.anDaXem?.docBu !== false);
     check('docDuTinBiCat', config.anDaXem?.docDuTinBiCat !== false);
+    check('thoiGianChoDong', config.anDaXem?.thoiGianChoDong !== false);
+    check('giuTinThuHoiTrenWeb', config.anDaXem?.giuTinThuHoiTrenWeb !== false);
+    check('chongThuHoiCamDoc', config.anDaXem?.chongThuHoiCamDoc !== false);
     check('canhBaoLuaDao', config.canhBaoLuaDao?.enabled !== false);
     set('tuMoMax', config.anDaXem?.maxMoiGio ?? 20);
     set('khongTuMo', (config.anDaXem?.khongTuMo || []).join('\n'));
@@ -4783,6 +4852,7 @@ function collectSettings() {
             openrouterKhiDung: field(form, 'localAiOpenrouterWhenPaused').value,
             binPath: field(form, 'localAiBinPath').value.trim(),
             modelPath: field(form, 'localAiModelPath').value.trim(),
+            mmprojPath: field(form, 'localAiMmprojPath').value.trim(),
             chanKhiChoiGame: checked('localAiChanGame'),
             chanKhiMatSac: checked('localAiChanMatSac'),
             chanKhiTietKiemPin: checked('localAiChanTietKiemPin'),
@@ -4857,6 +4927,7 @@ function collectSettings() {
         canPhanHoi: { enabled: checked('canPhanHoiEnabled'), gioCho: num('canPhanHoiGio'), tenCuaToi: lines('tenCuaToi') },
         anDaXem: {
             enabled: checked('anDaXem'), anSoanTin: checked('anSoanTin'), tuMoChat: checked('tuMoChat'), docBu: checked('docBu'), docDuTinBiCat: checked('docDuTinBiCat'),
+            thoiGianChoDong: checked('thoiGianChoDong'), giuTinThuHoiTrenWeb: checked('giuTinThuHoiTrenWeb'), chongThuHoiCamDoc: checked('chongThuHoiCamDoc'),
             maxMoiGio: num('tuMoMax'), khongTuMo: lines('khongTuMo'),
             docBuGioiHan: { soNgay: num('docBuSoNgay'), soChat: num('docBuSoChat'), soTinMoiChat: num('docBuSoTin'), anhMoiChat: num('docBuAnh'), fileMoiChat: num('docBuFile') }
         },
@@ -5708,7 +5779,9 @@ function bindEvents() {
             state.mang = r.mang || null;
             renderStatus();
             if (state.mang?.trangThai === 'online') {
-                toast(`Kết nối Internet bình thường (${state.mang.doTreMs ?? 0} ms)`, 'ok', 3500);
+                const hs = state.mang.nhipCho?.heSo != null && state.mang.nhipCho.muc !== 'chua_ro'
+                    ? ` · hệ số chờ ${state.mang.nhipCho.heSo}x` : '';
+                toast(`Kết nối Internet bình thường (${state.mang.doTreMs ?? 0} ms${hs})`, 'ok', 3500);
             } else {
                 toast(state.mang?.lyDo || 'Vẫn chưa có kết nối Internet', 'warn', 4500);
             }
@@ -5874,10 +5947,37 @@ function bindEvents() {
 }
 
 /* ================= Dữ liệu thời gian thực ================= */
+function renderDataPaths() {
+    const p = state.paths;
+    if (!p) return;
+    const note = $('#settingsPathNote');
+    if (note && p.config) {
+        note.replaceChildren(
+            'Lưu vào ',
+            h('code', {}, p.config),
+            ' và áp dụng ngay, không cần chạy lại bot.'
+        );
+    }
+    const box = $('#backupDataPaths');
+    if (box && p.home) {
+        box.hidden = false;
+        box.replaceChildren(
+            'Thư mục dữ liệu (ZALOBOT_HOME): ',
+            h('code', {}, p.home),
+            ' (data: ',
+            h('code', {}, p.data || ''),
+            ', log: ',
+            h('code', {}, p.logs || ''),
+            ')'
+        );
+    }
+}
+
 async function loadState() {
     const data = await api('GET', '/api/state');
     Object.assign(state, {
         config: data.config,
+        paths: data.paths || null,
         ai: data.ai,
         localAi: data.localAi || null,
         aiUsage: data.aiUsage || null,
@@ -5902,6 +6002,7 @@ async function loadState() {
     });
     try { sessionStorage.removeItem('zb-reloaded'); } catch { /* bỏ qua */ }
     if (!state.settingsDirty) fillSettings(state.config);
+    renderDataPaths();
     renderAll();
 }
 
@@ -5942,6 +6043,10 @@ function connectEvents() {
         }
         if (changed) renderOverview();
         if ($('#view-files').classList.contains('is-active')) loadFiles();
+    });
+    on('thu-hoi-camdoc', () => {
+        const thuhoiCk = field($('#msgSearchForm'), 'thuhoi')?.checked;
+        if (thuhoiCk) loadCamDocRecalls(true);
     });
     on('alert', (alert) => {
         state.alerts.push(alert);

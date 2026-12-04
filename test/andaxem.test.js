@@ -130,9 +130,10 @@ test('Gắn hỏng → có lý do để hiện', /Target closed/.test(ax.trangTh
 
 // ---------- Cài đặt anDaXem ----------
 ghiConfig({});
-test('Mặc định: bật ẩn "Đã xem" + "đang soạn tin" + đọc bù + đọc đủ tin bị cắt, chưa tự mở chat', loadConfig().anDaXem, { enabled: true, anSoanTin: true, tuMoChat: false, docBu: true, docDuTinBiCat: true, maxMoiGio: 20, khongTuMo: [], docBuGioiHan: { soNgay: 0, soChat: 0, soTinMoiChat: 0, anhMoiChat: 0, fileMoiChat: 0 } });
+test('Mặc định: bật ẩn "Đã xem" + "đang soạn tin" + đọc bù + đọc đủ tin bị cắt + thời gian chờ động + giữ tin thu hồi trên Web + chống thu hồi Cấm đọc, chưa tự mở chat', loadConfig().anDaXem, { enabled: true, anSoanTin: true, tuMoChat: false, docBu: true, docDuTinBiCat: true, thoiGianChoDong: true, giuTinThuHoiTrenWeb: true, chongThuHoiCamDoc: true, maxMoiGio: 20, khongTuMo: [], docBuGioiHan: { soNgay: 0, soChat: 0, soTinMoiChat: 0, anhMoiChat: 0, fileMoiChat: 0 } });
 const c = saveConfig({ anDaXem: { enabled: true, anSoanTin: false, tuMoChat: true, docBu: false, docDuTinBiCat: false, maxMoiGio: 30, khongTuMo: ['Nhóm Ồn Ào', 'nhom on ao', ' ', 'Lớp 10A1'] } });
-test('Lưu được + bỏ trùng tên (bỏ dấu, hoa thường)', c.anDaXem, { enabled: true, anSoanTin: false, tuMoChat: true, docBu: false, docDuTinBiCat: false, maxMoiGio: 30, khongTuMo: ['Nhóm Ồn Ào', 'Lớp 10A1'], docBuGioiHan: { soNgay: 0, soChat: 0, soTinMoiChat: 0, anhMoiChat: 0, fileMoiChat: 0 } });
+test('Lưu được + bỏ trùng tên (bỏ dấu, hoa thường)', c.anDaXem, { enabled: true, anSoanTin: false, tuMoChat: true, docBu: false, docDuTinBiCat: false, thoiGianChoDong: true, giuTinThuHoiTrenWeb: true, chongThuHoiCamDoc: true, maxMoiGio: 30, khongTuMo: ['Nhóm Ồn Ào', 'Lớp 10A1'], docBuGioiHan: { soNgay: 0, soChat: 0, soTinMoiChat: 0, anhMoiChat: 0, fileMoiChat: 0 } });
+test('Tắt giữ tin thu hồi trên Web & Cấm đọc: lưu được', [saveConfig({ anDaXem: { giuTinThuHoiTrenWeb: false } }).anDaXem.giuTinThuHoiTrenWeb, saveConfig({ anDaXem: { chongThuHoiCamDoc: false } }).anDaXem.chongThuHoiCamDoc], [false, false]);
 test('Giới hạn đọc bù: lưu được, 0 = không giới hạn', saveConfig({ anDaXem: { docBuGioiHan: { soNgay: 3, soChat: 0 } } }).anDaXem.docBuGioiHan, { soNgay: 3, soChat: 0, soTinMoiChat: 0, anhMoiChat: 0, fileMoiChat: 0 });
 test('Giới hạn đọc bù: số âm → lỗi', (() => { try { saveConfig({ anDaXem: { docBuGioiHan: { soChat: -1 } } }); return ''; } catch (e) { return e instanceof ConfigError ? 'ConfigError' : e.message; } })(), 'ConfigError');
 const { tuyChonNhaCungCap } = await import('../src/config.js');

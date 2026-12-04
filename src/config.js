@@ -1,16 +1,18 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { fileURLToPath } from 'url';
+import { APP_ROOT, getConfigPath } from './paths.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const configPath = process.env.ZALOBOT_CONFIG || path.resolve(__dirname, '../config/config.json');
-const examplePath = path.resolve(__dirname, '../config/config.example.json');
+const configPath = getConfigPath();
+const examplePath = path.join(APP_ROOT, 'config', 'config.example.json');
 
-// Lần đầu chạy (vừa tải từ GitHub): tạo config/config.json từ bản mẫu. config.json không đưa lên GitHub
-// vì giao diện lưu từ khóa, người gửi VIP... của từng người vào đó.
-if (!process.env.ZALOBOT_CONFIG && !fs.existsSync(configPath) && fs.existsSync(examplePath)) {
-    try { fs.copyFileSync(examplePath, configPath); } catch (e) { console.error('[Config] Không tạo được config.json từ bản mẫu:', e.message); }
+// Lần đầu chạy (hoặc mới dùng ZALOBOT_HOME): tạo config.json từ bản mẫu. config.json lưu trong ZALOBOT_HOME,
+// không đưa lên GitHub vì giao diện lưu từ khóa, người gửi VIP... của từng người vào đó.
+if (!process.env.ZALOBOT_CONFIG?.trim() && !fs.existsSync(configPath) && fs.existsSync(examplePath)) {
+    try {
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+        fs.copyFileSync(examplePath, configPath);
+    } catch (e) { console.error('[Config] Không tạo được config.json từ bản mẫu:', e.message); }
 }
 
 export const DEFAULT_MODEL = 'z-ai/glm-5.3-flash';
@@ -95,8 +97,11 @@ const DEFAULT_CONFIG = {
     // trong khoảng vắng, cuộn lên đọc bù vào kho (src/docbu.js; cũng chỉ khi đã chặn được "đã xem")
     // docBuGioiHan: giới hạn mỗi lần đọc bù, 0 = không giới hạn
     // docDuTinBiCat: tin ở đoạn chat đang đóng chỉ có dòng xem trước bị Zalo cắt "…" → mở chat lấy bản đủ (src/docdu.js)
+    // thoiGianChoDong: tự co giãn thời gian chờ kéo / đọc chat / nạp ảnh theo độ trễ mạng (src/ketnoimang.js)
+    // giuTinThuHoiTrenWeb: bắt tín hiệu thu hồi & giữ lại nội dung/ảnh gốc ngay trên cửa sổ Zalo Web (src/listener.js)
+    // chongThuHoiCamDoc: vẫn áp dụng giữ/báo tin bị thu hồi cho người/nhóm trong camDoc (không lưu tin thường cho AI)
     anDaXem: {
-        enabled: true, anSoanTin: true, tuMoChat: false, docBu: true, docDuTinBiCat: true, maxMoiGio: 20, khongTuMo: [],
+        enabled: true, anSoanTin: true, tuMoChat: false, docBu: true, docDuTinBiCat: true, thoiGianChoDong: true, giuTinThuHoiTrenWeb: true, chongThuHoiCamDoc: true, maxMoiGio: 20, khongTuMo: [],
         docBuGioiHan: { soNgay: 0, soChat: 0, soTinMoiChat: 0, anhMoiChat: 0, fileMoiChat: 0 }
     },
     // Cảnh báo tin nghi lừa đảo / thông báo giải tán nhóm giả (src/luadao.js); yuyuko: mức cao thì Yuyuko nhắc
@@ -406,6 +411,9 @@ export function saveConfig(patch) {
         if ('tuMoChat' in ax) next.anDaXem.tuMoChat = bool(ax.tuMoChat, 'Tự mở đoạn chat có ảnh / file mới');
         if ('docBu' in ax) next.anDaXem.docBu = bool(ax.docBu, 'Đọc bù khoảng bot vắng');
         if ('docDuTinBiCat' in ax) next.anDaXem.docDuTinBiCat = bool(ax.docDuTinBiCat, 'Đọc đủ tin bị cắt');
+        if ('thoiGianChoDong' in ax) next.anDaXem.thoiGianChoDong = bool(ax.thoiGianChoDong, 'Thời gian chờ động theo tốc độ mạng');
+        if ('giuTinThuHoiTrenWeb' in ax) next.anDaXem.giuTinThuHoiTrenWeb = bool(ax.giuTinThuHoiTrenWeb, 'Giữ tin bị thu hồi ngay trên bản Zalo Web');
+        if ('chongThuHoiCamDoc' in ax) next.anDaXem.chongThuHoiCamDoc = bool(ax.chongThuHoiCamDoc, 'Chống thu hồi cả với đoạn chat Cấm đọc');
         if ('maxMoiGio' in ax) next.anDaXem.maxMoiGio = int(ax.maxMoiGio, 1, 120, 'Số lần tự mở chat mỗi giờ');
         if ('khongTuMo' in ax) next.anDaXem.khongTuMo = danhSachDoanChat(ax.khongTuMo, 'Danh sách không tự mở');
         const gh = ax.docBuGioiHan;

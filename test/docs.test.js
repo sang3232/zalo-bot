@@ -143,5 +143,49 @@ delete process.env.OCR_SERVER_URL;
 test('Lưu: .xls / .doc / .zip / .rar / .mp4 cũ không đọc được vẫn tải', ['mau-bao-cao.xls', 'bai.doc', 'de.zip', 'tai lieu.rar', 'video.mp4'].every(luuDuocKhong), true);
 test('Không tải file chạy được / lối tắt / cài đặt', ['setup.exe', 'a.BAT', 'x.scr', 'run.ps1', 'game.apk', 'link.lnk', 'hack.js', 'disk.iso', 'khong_duoi'].some(luuDuocKhong), false);
 
+// Kết xuất ảnh ghép trang tài liệu (PDF / DOCX / XLSX / PPTX) cho Vision AI
+{
+    const { execFileSync } = await import('child_process');
+    const { taoAnhTaiLieu } = await import('../src/docs.js');
+    const pyBin = process.env.ZALOBOT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+    execFileSync(pyBin, ['-c', `
+import os, sys, fitz, docx, openpyxl, pptx
+d = sys.argv[1]
+pdf = fitz.open()
+for i in range(2):
+    p = pdf.new_page()
+    p.insert_text((72, 72), f'THONG BAO SO {i+1} - LICH THI MON TOAN 31.5 diem')
+pdf.save(os.path.join(d, 'mau.pdf')); pdf.close()
+
+doc = docx.Document()
+doc.add_heading('Ke hoach hoc tap', level=1)
+doc.add_paragraph('Noi dung on tap tuan 4, thi nghiem 31.2 do.')
+doc.save(os.path.join(d, 'mau.docx'))
+
+wb = openpyxl.Workbook()
+ws = wb.active
+ws.title = 'LichThi'
+ws.append(['Mon', 'Ngay', 'Phong'])
+ws.append(['Toan', '20/11', 'P301'])
+wb.save(os.path.join(d, 'mau.xlsx'))
+
+prs = pptx.Presentation()
+s = prs.slides.add_slide(prs.slide_layouts[1])
+s.shapes.title.text = 'Slide Bao Cao'
+s.placeholders[1].text = 'Noi dung chinh cua nhom 2'
+prs.save(os.path.join(d, 'mau.pptx'))
+`, dir], { timeout: 20000 });
+
+    for (const tenMau of ['mau.pdf', 'mau.docx', 'mau.xlsx', 'mau.pptx']) {
+        const kqRender = await taoAnhTaiLieu(f(tenMau), { maxAnh: 4 });
+        const b0 = kqRender.anh?.[0]?.b64 ? Buffer.from(kqRender.anh[0].b64, 'base64') : Buffer.alloc(0);
+        const laPng = b0.subarray(1, 4).toString() === 'PNG';
+        test(`taoAnhTaiLieu(${tenMau}) → trả mảng PNG hợp lệ + don()`,
+            [kqRender.ok, kqRender.anh?.length >= 1, kqRender.anh?.length <= 4, kqRender.anh?.[0]?.mime, laPng, typeof kqRender.don],
+            [true, true, true, 'image/png', true, 'function']);
+        kqRender.don?.();
+    }
+}
+
 fs.rmSync(dir, { recursive: true, force: true });
 ketThuc();

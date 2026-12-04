@@ -45,7 +45,13 @@ MAX_AST_WIDTH = 1024  # Giới hạn chiều rộng tối đa cho AsterNet (trá
 
 def get_models_dir() -> Path:
     env_dir = os.environ.get("ZALOBOT_OCR_MODELS_DIR", "").strip()
-    return Path(env_dir) if env_dir else DEFAULT_MODELS_DIR
+    if env_dir:
+        p = Path(env_dir)
+        # Khi người dùng chưa kịp chạy migrate-data sang ZALOBOT_HOME, tạm fallback về repo/data/ocr_models nếu còn ở đó
+        if (p / "asternet.onnx").exists() or not (DEFAULT_MODELS_DIR / "asternet.onnx").exists():
+            return p
+        return DEFAULT_MODELS_DIR
+    return DEFAULT_MODELS_DIR
 
 
 class LocalOcrContext:

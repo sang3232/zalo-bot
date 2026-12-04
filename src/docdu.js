@@ -7,9 +7,10 @@ import { chuanTenChat, biCamDoc } from './camdoc.js';
 import { removeVietnameseTones } from './filter.js';
 import { bus } from './bus.js';
 import {
-    trangZalo, xepHang, moChatTheoTen, moChatCuaToi, tieuDeDangMo, lanChamCuoi, conLuotTuMo, ghiLuotTuMo, soLuotTuMoConLai
+    trangZalo, xepHang, moChatTheoTen, moChatCuaToi, tieuDeDangMo, lanChamCuoi, conLuotTuMo, ghiLuotTuMo, soLuotTuMoConLai, choKhungChatSanSang
 } from './autoplan.js';
 import { docThanhBen, cuonChatToi } from './docbu.js';
+import { thoiGianChoDong } from './ketnoimang.js';
 
 /**
  * Đọc đủ tin bị cắt (Cài đặt → Ẩn "Đã xem" → "Đọc đủ tin bị cắt", config.anDaXem.docDuTinBiCat).
@@ -22,9 +23,10 @@ import { docThanhBen, cuonChatToi } from './docbu.js';
 const CHO_TOI_DA_MS = 20000;
 const NGUOI_DUNG_MS = 90 * 1000;
 const DUOI_CAT = /(?:…|\.\.\.)\s*$/;
-let gopMs = 6000;   // gom các tin bị cắt liền nhau của cùng đoạn chat (test rút ngắn)
+const GOP_MAC_DINH_MS = 6000;
+let gopTuyChinhMs = null;   // test đặt số ms cố định qua _noiBo.datGop
+const layGopMs = () => gopTuyChinhMs != null ? gopTuyChinhMs : thoiGianChoDong(GOP_MAC_DINH_MS, { minMs: 2200, maxMs: 10000 });
 
-const nghi = ms => new Promise(r => setTimeout(r, ms));
 const chuSoSanh = (s) => removeVietnameseTones(String(s || '')).replace(DUOI_CAT, '').replace(/\s+/g, ' ').trim();
 
 /** Tin dòng xem trước (thanh bên) bị Zalo cắt "…" */
@@ -79,7 +81,8 @@ bus.on('thu-hoi', ({ tin } = {}) => {
  * @returns {Promise<string|null>} bản đủ (đã thay trong kho + lịch sử), hoặc null khi không đọc được / đã thu hồi / quá `choMs`.
  *   Hết `choMs` thì việc đọc vẫn chạy tiếp: có bản đủ muộn thì kho vẫn được sửa (trừ khi tin bị thu hồi).
  */
-export function layBanDu(msg, { maKho = null, recordId = null, choMs = CHO_TOI_DA_MS, ngay = false } = {}) {
+export function layBanDu(msg, { maKho = null, recordId = null, choMs, ngay = false } = {}) {
+    const hanChoMs = choMs != null ? choMs : thoiGianChoDong(CHO_TOI_DA_MS, { minMs: 12000, maxMs: 36000 });
     if (!laTinBiCat(msg) || !coTheDocDu().ok || tinDaThuHoi(maKho)) return Promise.resolve(null);
     const ten = String(msg.groupName || msg.sender || '').trim();
     const khoa = chuanTenChat(ten);
@@ -98,7 +101,7 @@ export function layBanDu(msg, { maKho = null, recordId = null, choMs = CHO_TOI_D
     if (!nhom) {
         nhom = { ten, tin: [], timer: null };
         cho.set(khoa, nhom);
-        nhom.timer = setTimeout(kichHoat, ngay ? 0 : gopMs);
+        nhom.timer = setTimeout(kichHoat, ngay ? 0 : layGopMs());
         nhom.timer.unref?.();
     } else if (ngay) {
         clearTimeout(nhom.timer);
@@ -109,7 +112,7 @@ export function layBanDu(msg, { maKho = null, recordId = null, choMs = CHO_TOI_D
         let daTra = false;
         const xong = (v) => { if (!daTra) { daTra = true; resolve(v); } };
         nhom.tin.push({ msg, maKho, recordId, luc: Number(msg.guiLuc) || Date.now(), daThuHoi: false, xong });
-        setTimeout(() => xong(null), Math.max(0, choMs)).unref?.();
+        setTimeout(() => xong(null), Math.max(0, hanChoMs)).unref?.();
     });
 }
 
@@ -296,7 +299,7 @@ async function docDuChat(nhom) {
             if (!dangMo) {
                 if (!await moChatTheoTen(nhom.ten)) return;
                 ghiLuotTuMo(moc);
-                await nghi(1500);
+                await choKhungChatSanSang(trang);
             }
             await cuonChatToi(trang, Math.min(...con.map(t => t.luc)) - 120000, 300);
             const khung = await trang.evaluate(() => (window.__zaloBotDocKhungChat ? window.__zaloBotDocKhungChat({ gomHeThong: true }) : [])).catch(() => []);
@@ -315,7 +318,7 @@ async function docDuChat(nhom) {
             }
             const soKem = suaKem(nhom, khung, new Set(con.map(t => Number(t.maKho)).filter(Boolean)));
             logger.info(`[Đọc đủ] "${nhom.ten}": ${soDu}/${con.length} tin bị cắt đã có bản đủ${soKem ? ` + sửa kèm ${soKem} tin bị cắt trước đó` : ''}${dangMo ? '' : ' (mở chat, không báo "đã xem")'}`);
-            if (!dangMo && !await choChanTu(moc, 3000) && hien && hang?.chuaDoc) ghiNhanKhongThayChan(nhom.ten);
+            if (!dangMo && !await choChanTu(moc, thoiGianChoDong(3000, { minMs: 2000, maxMs: 6500 })) && hien && hang?.chuaDoc) ghiNhanKhongThayChan(nhom.ten);
         } finally {
             // Quay về chỗ cũ (thường là My Documents)
             if (!dangMo && (!truocDo || await tieuDeDangMo() !== truocDo)) {
@@ -347,7 +350,7 @@ export function moChatRoiQuayVe(ten, viec) {
             if (!dangMo) {
                 if (!await moChatTheoTen(ten)) return { ok: false, lyDo: `Không mở được đoạn chat "${ten}" (không thấy ở thanh bên, hoặc trùng tên)` };
                 ghiLuotTuMo(moc);
-                await nghi(1500);
+                await choKhungChatSanSang(trang);
             }
             return { ok: true, ketQua: await viec(trang) };
         } finally {
@@ -435,4 +438,4 @@ export async function docDuNhieuTinKho(dsMa = [], { choMs = 45000 } = {}) {
     return kq;
 }
 
-export const _noiBo = { datGop(ms) { gopMs = ms; }, xoaNhoThu() { vuaQuetKhongCo.clear(); pollTrongChatGanDay.clear(); lanThu.clear(); } };
+export const _noiBo = { datGop(ms) { gopTuyChinhMs = ms; }, xoaNhoThu() { vuaQuetKhongCo.clear(); pollTrongChatGanDay.clear(); lanThu.clear(); } };

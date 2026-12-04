@@ -7,6 +7,7 @@
 // Origin) và chỉ nhận JSON (form / text từ trang lạ bị từ chối → trang lạ không bấm "Khám phá" hộ được); CSP không cho script
 // nội tuyến. Link được kiểm (http/https cổng 80/443, không địa chỉ nội bộ) trước khi mở sandbox.
 
+import '../src/env.js';
 import fs from 'fs';
 import path from 'path';
 import http from 'http';

@@ -8,12 +8,13 @@ import { createTask, listTasks, updateTask, deleteTask } from './tasks.js';
 import { bus } from './bus.js';
 import { timTheFile, theTuDom } from './filecard.js';
 import { timMocThoiGian, nenGuiGLM } from './dates.js';
-import { docFile, docDuocKhong, luuDuocKhong, phanLoaiTep } from './docs.js';
+import { docFile, docDuocKhong, luuDuocKhong, phanLoaiTep, taoAnhTaiLieu } from './docs.js';
 import { ghiNhan as ghiNhanFile, timFileGiong } from './khofile.js';
 import { nhanTaiVe as nhanVaoCachLy, timTrongCachLy, khoiDongCachLy, NHAN_TRANG_THAI as NHAN_CACH_LY } from './cachly.js';
 import { congDuLieu } from './tietkiem.js';
 import { laFileNhayCam } from './bimat.js';
 import { danhGiaFile, trichLich } from './planner.js';
+import { coAiLapLich } from './llm.js';
 import {
     chuanHoa, khoaTrung, giongViec, moTaDue, docDue,
     khoangThoiGianViec, cungHanDongTienHoacNop, coNhanConKhacNhau, moTaKhoangDue
@@ -25,7 +26,9 @@ import { ghiNhoNgan, layGhiNho } from './ghinho.js';
 import { phanTichTinHieuDua, phanTichFileDua } from './tinhieudua.js';
 import { listHoSo } from './hoso.js';
 import { coTheTuMo, choChanTu, ghiNhanKhongThayChan } from './andaxem.js';
+import { thoiGianChoDong, choDieuKien } from './ketnoimang.js';
 import { chuanTenChat, biCamDoc } from './camdoc.js';
+import { layAnhTuCacheMang } from './listener.js';
 import { nenTamHoanNen, dangKyXaHangDoi } from './localai.js';
 import { timTinTuongTu, ganAnhChoTin, timTinAnhChuaGan, layTin } from './kho.js';
 import { suaAnhTin, suaAnhTinTheoKho } from './history.js';
@@ -252,14 +255,15 @@ async function taiTuDong(the) {
             return true;
         }
         if (thay) {
+            const toClick = thoiGianChoDong(3000, { minMs: 2500, maxMs: 7000 });
             const khung = trang.locator('[data-zalobot-tai="1"]');
             const nut = khung.locator('a.file-message__actions.download, [data-translate-title="STR_DOWNLOAD_FILE"]').first();
             await botThaoTac(async () => {
                 try {
-                    await khung.hover({ timeout: 3000 });
-                    await nut.click({ timeout: 3000 });
+                    await khung.hover({ timeout: toClick });
+                    await nut.click({ timeout: toClick });
                 } catch (e) {
-                    await nut.evaluate(el => el.click(), undefined, { timeout: 3000 });   // nút còn ẩn / lớp phủ chặn chuột
+                    await nut.evaluate(el => el.click(), undefined, { timeout: toClick });   // nút còn ẩn / lớp phủ chặn chuột
                 }
             });
             daBam = true;
@@ -271,11 +275,13 @@ async function taiTuDong(the) {
         logger.info(`[Lịch] Chưa tự bấm tải được "${the.ten}" (đoạn chat không mở trong trình duyệt của bot?) — tải tay trong trình duyệt của bot hoặc thả vào ${DROP_DIR}`);
         return false;
     }
-    for (let i = 0; i < 40; i++) {
-        if (timFileDaCo(the.ten) || daCachLy.has(khoaTen(the.ten))) return true;
-        await new Promise(r => setTimeout(r, 500));
-    }
-    logger.warn(`[Lịch] Đã bấm tải "${the.ten}" nhưng 20 giây chưa thấy file về`);
+    const taiMaxMs = thoiGianChoDong(20000, { minMs: 12000, maxMs: 50000 });
+    const daVe = await choDieuKien(
+        () => timFileDaCo(the.ten) || daCachLy.has(khoaTen(the.ten)),
+        { coSoMs: taiMaxMs, minMs: taiMaxMs, maxMs: taiMaxMs, buocMs: 350 }
+    );
+    if (daVe) return true;
+    logger.warn(`[Lịch] Đã bấm tải "${the.ten}" nhưng ${Math.round(taiMaxMs / 1000)} giây chưa thấy file về`);
     return false;
 }
 
@@ -289,7 +295,20 @@ async function layAnhTrongTin(msgId, toiDa = 4, { minBytes = 2000, scrollIfNeede
     if (!trang || trang.isClosed() || !msgId) return [];
     const tuTrang = await trang.evaluate(async ({ msgId, toiDa, minBytes, scrollIfNeeded, waitLoadMs }) => {
         const khung = document.getElementById(msgId);
-        if (!khung) return [];
+        const snap = window.__zbKhoTinGoc?.get?.(msgId) || null;
+        const parseSnapImgs = () => {
+            const out = [];
+            for (const src of (snap?.anhDataUrls || []).slice(0, toiDa)) {
+                const m = String(src || '').match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+                if (m?.[2]) out.push({ b64: m[2], mime: m[1].toLowerCase() });
+            }
+            return out;
+        };
+        if (!khung) {
+            const tuSnap = parseSnapImgs();
+            if (tuSnap.length) return tuSnap;
+            return (snap?.imgUrls || []).slice(0, toiDa).map(u => ({ cacheUrl: u }));
+        }
         const SEL_ANH = 'img.zimg-el, .image-box__image img, .collage-wrapper img, .chat-message-picture img, .img-msg-v2 img, [class*="photo-message" i] img';
         const locAnh = () => [...new Set([...khung.querySelectorAll(SEL_ANH)])]
             .filter(img => !img.closest('.file-message__container, .image-box__preview-thumb, [class*="quote" i], .emoji-list-wrapper, .zavatar'));
@@ -321,22 +340,45 @@ async function layAnhTrongTin(msgId, toiDa = 4, { minBytes = 2000, scrollIfNeede
                 });
                 if (b64) ra.push({ b64, mime: blob.type });
             } catch (e) {
-                if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                if (img.src && /^https?:/i.test(img.src)) {
+                    ra.push({ cacheUrl: img.src, ...(img.complete && img.naturalWidth > 0 && img.naturalHeight > 0 ? { snapIdx: String(i), mime: 'image/jpeg' } : {}) });
+                } else if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
                     img.setAttribute('data-zb-anh-snap', String(i));
                     ra.push({ snapIdx: String(i), mime: 'image/jpeg' });
                 }
+                if (ra.length && ra.at(-1).cacheUrl && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    img.setAttribute('data-zb-anh-snap', String(i));
+                }
             }
+        }
+        if (!ra.length) {
+            const tuSnap = parseSnapImgs();
+            if (tuSnap.length) return tuSnap;
+            if (snap?.imgUrls?.length) return snap.imgUrls.slice(0, toiDa).map(u => ({ cacheUrl: u }));
         }
         return ra;
     }, { msgId, toiDa, minBytes, scrollIfNeeded, waitLoadMs });
 
-    if (!tuTrang.some(x => x.snapIdx != null)) return tuTrang;
+    if (!tuTrang.some(x => x.snapIdx != null || x.cacheUrl)) return tuTrang;
+    const cacheUrls = tuTrang.map(x => x.cacheUrl).filter(Boolean);
+    const cacheHits = cacheUrls.length ? layAnhTuCacheMang(cacheUrls) : [];
+    const hitByUrl = new Map(cacheHits.map(h => [h.url, h]));
     const ra = [];
     for (const item of tuTrang) {
-        if (item.snapIdx == null) { ra.push(item); continue; }
+        if (item.cacheUrl && hitByUrl.has(item.cacheUrl)) {
+            const h = hitByUrl.get(item.cacheUrl);
+            if (Buffer.from(h.b64, 'base64').length >= minBytes) {
+                ra.push({ b64: h.b64, mime: h.mime });
+                continue;
+            }
+        }
+        if (item.snapIdx == null) {
+            if (item.b64) ra.push(item);
+            continue;
+        }
         try {
             const loc = trang.locator(`[data-zb-anh-snap="${item.snapIdx}"]`).first();
-            const buf = await loc.screenshot({ type: 'jpeg', quality: 90, timeout: 3000 });
+            const buf = await loc.screenshot({ type: 'jpeg', quality: 90, timeout: thoiGianChoDong(3000, { minMs: 2500, maxMs: 7000 }) });
             if (buf && buf.length >= minBytes && buf.length <= 15 * 1048576) {
                 ra.push({ b64: buf.toString('base64'), mime: 'image/jpeg' });
             }
@@ -409,8 +451,8 @@ export async function moChatCuaToi({ chiKhiChuaMo = false, im = false } = {}) {
     try {
         if (await trang.$(MY_DOCS_HEADER)) return true;
         if (chiKhiChuaMo && await trang.$(TIEU_DE_CHAT)) return false;
-        await botThaoTac(() => trang.click(MY_DOCS_ITEM, { timeout: 5000 }));
-        await trang.waitForSelector(MY_DOCS_HEADER, { timeout: 8000 });
+        await botThaoTac(() => trang.click(MY_DOCS_ITEM, { timeout: thoiGianChoDong(5000, { minMs: 3500, maxMs: 11000 }) }));
+        await trang.waitForSelector(MY_DOCS_HEADER, { timeout: thoiGianChoDong(8000, { minMs: 5000, maxMs: 18000 }) });
         if (!im) logger.info('[My Documents] Đã mở chat của chính mình trong cửa sổ Zalo của bot — ảnh / file gửi vào đây bot đọc được');
         return true;
     } catch (e) {
@@ -436,10 +478,70 @@ async function moChatTheoTen(ten) {
         logger.info(`[Tự mở chat] ${n ? `Có ${n} đoạn chat cùng tên "${ten}" — không mở để tránh nhầm` : `Không thấy "${ten}" ở thanh bên`}`);
         return false;
     }
-    await botThaoTac(() => trang.click('[data-zalobot-mo="1"]', { timeout: 5000 }));
+    await botThaoTac(() => trang.click('[data-zalobot-mo="1"]', { timeout: thoiGianChoDong(5000, { minMs: 3500, maxMs: 11000 }) }));
     await trang.waitForFunction(({ sel, ten }) => (document.querySelector(sel)?.textContent || '').trim() === ten,
-        { sel: TIEU_DE_CHAT, ten }, { timeout: 8000 });
+        { sel: TIEU_DE_CHAT, ten }, { timeout: thoiGianChoDong(8000, { minMs: 5000, maxMs: 18000 }) });
     return true;
+}
+
+/**
+ * Chờ khung chat vừa mở ổn định phần tử tin nhắn (thoát sớm khi đã render xong, tăng hạn chờ khi mạng yếu).
+ */
+export async function choKhungChatSanSang(page = trang) {
+    if (!page || page.isClosed?.()) return false;
+    let truoc = '';
+    let nhipOn = 0;
+    return choDieuKien(async () => {
+        const snap = await page.evaluate(() => {
+            const ds = document.querySelectorAll('.chat-message[id]');
+            const cuoi = ds.length ? ds[ds.length - 1].id : '';
+            return `${ds.length}|${cuoi}`;
+        }).catch(() => '');
+        if (!snap) return false;
+        const [cntStr] = snap.split('|');
+        const cnt = Number(cntStr) || 0;
+        if (cnt > 0 && snap === truoc) {
+            if (++nhipOn >= 2) return true;
+        } else {
+            truoc = snap;
+            nhipOn = 0;
+        }
+        return false;
+    }, { coSoMs: 1500, minMs: 550, maxMs: 3600, toiThieuMs: 220, buocMs: 110 });
+}
+
+/**
+ * Chờ ảnh trong các tin mới (>= `tuLuc`) thay xong ảnh mờ xem trước bằng ảnh thật đã nạp xong.
+ */
+async function choAnhChatSanSang(page = trang, tuLuc = 0) {
+    if (!page || page.isClosed?.()) return false;
+    return choDieuKien(async () => {
+        return await page.evaluate((tu) => {
+            const SEL_ANH = 'img.zimg-el, .image-box__image img, .collage-wrapper img, .chat-message-picture img, .img-msg-v2 img, [class*="photo-message" i] img';
+            const nodes = [...document.querySelectorAll('.chat-message[id]')];
+            const ung = nodes.filter((el) => {
+                if (tu <= 0) return true;
+                let ts = Number((el.id.match(/^bb_msg_id_(\d{13})/) || [])[1]) || 0;
+                if (!ts) {
+                    const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
+                    for (let f = fk ? el[fk] : null, i = 0; f && i < 8; i++, f = f.return) {
+                        const x = f.memoizedProps?.data;
+                        const n = Number(x?.serverTime || x?.sendDttm);
+                        if (n > 1e12 && n < 1e13) { ts = n; break; }
+                    }
+                }
+                return !ts || ts >= tu;
+            });
+            const coAnh = ung.filter(el => el.querySelector('.image-box__preview-thumb') || el.querySelector(SEL_ANH));
+            if (!coAnh.length) return nodes.length > 0;
+            return coAnh.every((el) => {
+                const imgs = [...el.querySelectorAll(SEL_ANH)]
+                    .filter(img => !img.closest('.file-message__container, .image-box__preview-thumb, [class*="quote" i], .emoji-list-wrapper, .zavatar'));
+                if (!imgs.length) return false;
+                return imgs.every(img => !!img.src && img.complete && img.naturalWidth > 0);
+            });
+        }, tuLuc).catch(() => false);
+    }, { coSoMs: 2500, minMs: 800, maxMs: 6000, toiThieuMs: 380, buocMs: 120 });
 }
 
 /**
@@ -508,7 +610,7 @@ function henTuMoChat(msg, khoa, truoc, cfg, the = null) {
     v.hen = setTimeout(() => {
         henMo.delete(khoa);
         xepHang(() => chayTuMoChat(khoa, v, cfg)).catch(e => logger.warn(`[Tự mở chat] Lỗi ở "${khoa}": ${e.message}`));
-    }, GOM_MO_MS);
+    }, thoiGianChoDong(GOM_MO_MS, { minMs: 1600, maxMs: 8000 }));
     v.hen.unref?.();
     return true;
 }
@@ -544,7 +646,7 @@ async function chayTuMoChat(khoa, v, cfg) {
         if (!daMo) return;
         luotMo.push(moc);
         logger.info(`[Tự mở chat] Đã mở "${khoa}" để đọc ${v.the.length ? `${v.the.length} file + ` : ''}ảnh mới (không báo "đã xem")`);
-        await nghi(2500);                                                // chờ ảnh thật thay ảnh mờ xem trước
+        await choAnhChatSanSang(trang, v.tu);                             // chờ ảnh thật thay ảnh mờ xem trước
         const anh = (await anhMoiTrongChat(v.tu)).filter(t => !t.cuaToi).slice(-ANH_MOI_LAN_MO);   // các tin mới nhất
         for (const t of anh) {
             await xuLyAnh({ ...v.msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, nguoiGui: t.nguoi || v.msg.nguoiGui, content: '[Hình ảnh]', _skipWait: true }, khoa, v.truoc, cfg);
@@ -555,7 +657,7 @@ async function chayTuMoChat(khoa, v, cfg) {
         }
         logger.info(`[Tự mở chat] "${khoa}": lấy ảnh của ${anh.length} tin, tải ${soFile}/${v.the.length} file`);
         // Lúc mở có chặn được "đã xem" không. Cửa sổ bot đang ẩn thì Zalo có thể chưa gửi → không tính.
-        if (!await choChanTu(moc, 4000) && hien) ghiNhanKhongThayChan(khoa);
+        if (!await choChanTu(moc, thoiGianChoDong(4000, { minMs: 2200, maxMs: 7500 })) && hien) ghiNhanKhongThayChan(khoa);
     } catch (e) {
         logger.warn(`[Tự mở chat] Lỗi khi đọc "${khoa}": ${String(e.message).split('\n')[0]}`);
     } finally {
@@ -594,7 +696,7 @@ async function layAnhMyDocuments(msg, khoa, truoc, cfg, { tuLuc = Date.now() - 5
             logger.info(`[My Documents] Chưa lấy được ảnh — dán ảnh vào trang Tài liệu (Ctrl+V) hoặc thả vào ${DROP_DIR}`);
             return 0;
         }
-        await nghi(2500);                                              // chờ ảnh thật thay ảnh mờ xem trước
+        await choAnhChatSanSang(trang, tuLuc);                           // chờ ảnh thật thay ảnh mờ xem trước
         const ds = await anhMoiTrongChat(tuLuc);
         for (const t of ds) {
             await xuLyAnh({ ...msg, kind: 'chat', msgId: t.id, soAnh: t.soAnh, guiLuc: t.ts, content: '[Hình ảnh]', _skipWait: true }, khoa, truoc, cfg);
@@ -834,17 +936,17 @@ async function xuLyAnh(msg, khoa, truoc, cfg) {
 
     if (!cfg.ocrInlineImages) return;
 
-    // Bỏ qua OCR / GLM đối với ảnh kèm tin trêu chọc / meme / không quan trọng (ảnh vẫn được giữ để Chủ nhân xem)
-    const xetKem = phanTichFileDua({ textKem: msg.content });
+    // Bỏ qua OCR / Vision đối với ảnh kèm tin trêu chọc / meme / không quan trọng (ảnh vẫn được giữ để Chủ nhân xem)
+    const xetKem = phanTichFileDua({ textKem: msg.content, laAnh: true });
     if (xetKem.laRac) {
-        logger.info(`[Lịch] Bỏ qua OCR ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} — ${xetKem.lyDo}`);
+        logger.info(`[Lịch] Bỏ qua đọc ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} — ${xetKem.lyDo}`);
         return;
     }
 
     const now = Date.now();
     while (luotAnh.length && now - luotAnh[0] > 3600000) luotAnh.shift();
     if (luotAnh.length >= cfg.maxImagesPerHour) {
-        logger.warn(`[Lịch] Đã OCR ${luotAnh.length} lượt ảnh trong 1 giờ — tạm bỏ qua OCR ảnh từ ${msg.nguoiGui || msg.sender}`);
+        logger.warn(`[Lịch] Đã đọc ${luotAnh.length} lượt ảnh trong 1 giờ — tạm bỏ qua ảnh từ ${msg.nguoiGui || msg.sender}`);
         return;
     }
     luotAnh.push(now);
@@ -856,14 +958,12 @@ async function xuLyAnh(msg, khoa, truoc, cfg) {
     }
     const anh = items.map(x => ({ b64: x.b64, mime: x.mime }));
     const chu = [];
-    let loiOcr = 0;
     for (const item of items) {
         try {
             const doc = await docFile(item.duong, { maxMB: cfg.maxFileMB, ocrLang: cfg.ocrLang });
             if (doc.ok && doc.text.trim()) chu.push(doc.text.trim());
         } catch (e) {
-            loiOcr++;
-            logger.warn(`[Lịch] OCR ảnh lỗi: ${e.message}`);
+            logger.warn(`[Lịch] OCR bổ trợ lỗi: ${e.message}`);
         }
     }
     const vanBan = chu.join('\n\n');
@@ -872,35 +972,35 @@ async function xuLyAnh(msg, khoa, truoc, cfg) {
         return;
     }
 
-    // Bỏ qua nếu chữ OCR nhận diện là meme / ảnh chế / trêu chọc
     if (vanBan) {
-        const xetOcr = phanTichFileDua({ textKem: msg.content, textOcr: vanBan });
+        const xetOcr = phanTichFileDua({ textKem: msg.content, textOcr: vanBan, laAnh: true });
         if (xetOcr.laRac) {
             logger.info(`[Lịch] Bỏ qua ảnh trêu chọc / meme từ ${msg.nguoiGui || msg.sender} (chữ OCR) — ${xetOcr.lyDo}`);
             return;
         }
     }
     const tenAnh = anh.length > 1 ? `${anh.length} ảnh` : 'ảnh';
-    if (!vanBan && loiOcr && cfg.visionFallback) {
-        // Chưa biết ảnh có lịch không → gom tin phía sau, lúc xử lý xét dấu hiệu lịch rồi mới gửi ảnh cho GLM
+    const coMocOcr = !!vanBan && nenGuiGLM(timMocThoiGian(vanBan), true);
+    if (cfg.visionFallback && coAiLapLich(cfg)) {
+        // Đọc ảnh trực tiếp bằng AI Vision trước, kèm chữ OCR (nếu có) làm bổ trợ; lúc hết chờ mới kiểm tra dấu hiệu lịch để tránh tốn token cho ảnh meme
         viecCho.push({
             khoa, nguoiGui: msg.nguoiGui || msg.sender, nhom: msg.groupName || '', laNhom: !!msg.isGroup,
-            file: { ten: `${tenAnh} (GLM đọc ảnh)`, duoi: 'png', dungLuong: '', soByte: 0, dongTruoc: [] },
-            laAnh: true, anh, truoc, sau: [], hanChay: Date.now() + cfg.contextWaitSeconds * 1000
+            file: { ten: `${tenAnh} (đọc ảnh trực tiếp)`, duoi: 'png', dungLuong: '', soByte: 0, dongTruoc: [] },
+            laAnh: true, anh, ...(vanBan ? { vanBan } : {}), coMocOcr, truoc, sau: [], hanChay: Date.now() + cfg.contextWaitSeconds * 1000
         });
-        logger.info(`[Lịch] OCR không chạy — giữ ${tenAnh} từ ${msg.nguoiGui || msg.sender}, gom tin phía sau ${cfg.contextWaitSeconds}s rồi xét có gửi cho GLM không`);
+        logger.info(`[Lịch] Giữ ${tenAnh} từ ${msg.nguoiGui || msg.sender}${vanBan ? ` (+ OCR bổ trợ ${vanBan.length} ký tự)` : ''} — gom tin phía sau ${cfg.contextWaitSeconds}s rồi đọc trực tiếp`);
         return;
     }
-    if (!vanBan || !nenGuiGLM(timMocThoiGian(vanBan), true)) {
+    if (!coMocOcr) {
         logger.info(`[Lịch] Ảnh từ ${msg.nguoiGui || msg.sender}: ${vanBan ? `${vanBan.length} ký tự, không thấy ngày giờ` : 'không có chữ'} — bỏ qua`);
         return;
     }
     viecCho.push({
         khoa, nguoiGui: msg.nguoiGui || msg.sender, nhom: msg.groupName || '', laNhom: !!msg.isGroup,
         file: { ten: `${tenAnh} (chữ đọc bằng OCR)`, duoi: 'png', dungLuong: '', soByte: 0, dongTruoc: [] },
-        laAnh: true, vanBan, truoc, sau: [], hanChay: Date.now() + cfg.contextWaitSeconds * 1000
+        laAnh: true, vanBan, coMocOcr, truoc, sau: [], hanChay: Date.now() + cfg.contextWaitSeconds * 1000
     });
-    logger.info(`[Lịch] Ảnh từ ${msg.nguoiGui || msg.sender} có mốc thời gian (OCR ${vanBan.length} ký tự) — gom tin nhắn phía sau ${cfg.contextWaitSeconds}s rồi hỏi GLM`);
+    logger.info(`[Lịch] Ảnh từ ${msg.nguoiGui || msg.sender} có mốc thời gian (OCR ${vanBan.length} ký tự) — gom tin nhắn phía sau ${cfg.contextWaitSeconds}s rồi hỏi AI`);
 }
 
 /**
@@ -1153,20 +1253,22 @@ export async function xuLyFile(job, cfg, opts = {}) {
     const trich = coChu ? doc.text.slice(0, 1500) : '';
     const ctx = { now: new Date(), nguoiGui: job.nguoiGui, nhom: job.nhom, laNhom: job.laNhom, truoc: job.truoc, sau: job.sau, file: job.file, ghiNho: ghiNhoNgan(job.khoa, 800) };
     const laFileAnh = !!duong && /\.(png|jpe?g|webp|bmp)$/i.test(duong);
+    const laTaiLieu = !!duong && /\.(pdf|docx|xlsx|xls|pptx)$/i.test(duong);
     const nguon = { nguoi_gui: job.nguoiGui, nhom: job.nhom || '', doan_chat: job.khoa || '', file: ten, loai: job.laAnh || laFileAnh ? 'anh' : 'file' };
 
-    // OCR không đọc được ảnh → gửi ảnh thẳng cho GLM
+    // Đọc ảnh trực tiếp trước (kèm chữ OCR bổ trợ nếu có)
     let anh = job.anh || null;
-    if (!anh && !coChu && laFileAnh && cfg.visionFallback && fs.statSync(duong).size <= cfg.maxFileMB * 1048576) {
+    if (!anh && laFileAnh && cfg.visionFallback && fs.statSync(duong).size <= cfg.maxFileMB * 1048576) {
         anh = [{ b64: fs.readFileSync(duong).toString('base64'), mime: MIME_ANH[path.extname(duong).slice(1).toLowerCase()] }];
     }
     if (anh?.length) {
-        if (job.laAnh && !coDauHieuLich(job)) {
-            logger.info(`[Lịch] "${ten}" từ ${job.nguoiGui}: tin nhắn quanh ảnh không nhắc lịch — không gửi ảnh cho GLM`);
+        if (job.laAnh && !job.coMocOcr && !coDauHieuLich(job)) {
+            logger.info(`[Lịch] "${ten}" từ ${job.nguoiGui}: tin nhắn quanh ảnh không nhắc lịch — không gửi ảnh cho AI`);
             return { lyDo: 'ảnh không kèm dấu hiệu lịch' };
         }
-        logger.info(`[Lịch] Gửi ${anh.length} ảnh "${ten}" cho GLM đọc (không có chữ OCR)`);
-        const kq = await trichLich({ ...ctx, anh });
+        const ocrBoTro = job.vanBan || trich || null;
+        logger.info(`[Lịch] Gửi ${anh.length} ảnh "${ten}" cho AI đọc trực tiếp${ocrBoTro ? ` (+ OCR bổ trợ ${ocrBoTro.length} ký tự)` : ''}`);
+        const kq = await trichLich({ ...ctx, anh, fileText: ocrBoTro });
         if (opts.chiXem) return { kq, docCaFile: true, quaAnh: true };
         return { kq, docCaFile: true, quaAnh: true, ...apDungKetQua(kq, nguon, cfg) };
     }
@@ -1179,7 +1281,7 @@ export async function xuLyFile(job, cfg, opts = {}) {
             return { lyDo: 'không có gì để xét' };
         }
         const dg = await danhGiaFile({ ...ctx, trich });
-        logger.info(`[Lịch] GLM xét "${ten}": ${dg.doc_file ? 'NÊN đọc file' : 'không cần đọc file'}${dg.co_lich_trong_tin ? ', tin nhắn có lịch' : ''} — ${dg.ly_do}`);
+        logger.info(`[Lịch] AI xét "${ten}": ${dg.doc_file ? 'NÊN đọc file' : 'không cần đọc file'}${dg.co_lich_trong_tin ? ', tin nhắn có lịch' : ''} — ${dg.ly_do}`);
         if (dg.doc_file && !coChu && !duong && !opts.chiXem) {
             if (dangCachLy(ten)) {
                 logger.info(`[Lịch] "${ten}" đang nằm trong khu cách ly — bot không đọc; cần thì xác nhận ở trang Kho file rồi đọc lại`);
@@ -1192,9 +1294,39 @@ export async function xuLyFile(job, cfg, opts = {}) {
         if (!docCaFile && !dg.co_lich_trong_tin) return { lyDo: dg.ly_do, danhGia: dg };
     }
 
-    const kq = await trichLich({ ...ctx, fileText: docCaFile ? doc.text.slice(0, cfg.maxFileChars) : null, trich });
-    if (opts.chiXem) return { kq, docCaFile };
-    return { kq, docCaFile, ...apDungKetQua(kq, nguon, cfg) };
+    // Tài liệu Office/PDF nên đọc toàn bộ: kết xuất thành loạt ảnh ghép từng trang/bảng/slide gửi AI Vision kèm chữ trích bổ trợ
+    let anhTaiLieu = [];
+    let renderedDoc = null;
+    if (docCaFile && laTaiLieu && cfg.visionFallback !== false && coAiLapLich(cfg)) {
+        try {
+            renderedDoc = await taoAnhTaiLieu(duong, { maxAnh: 4, maxMB: cfg.maxFileMB });
+            if (renderedDoc?.anh?.length) anhTaiLieu = renderedDoc.anh;
+        } catch (e) {
+            logger.warn(`[Lịch] Kết xuất ảnh "${ten}" lỗi (dùng chữ trích): ${e.message}`);
+        }
+    }
+    try {
+        let kq;
+        try {
+            kq = await trichLich({
+                ...ctx,
+                ...(anhTaiLieu.length ? { anh: anhTaiLieu } : {}),
+                fileText: docCaFile ? doc.text.slice(0, cfg.maxFileChars) : null,
+                trich
+            });
+        } catch (err) {
+            if (anhTaiLieu.length && (err?.unsupported || err?.name === 'LocalAiUnsupportedError') && docCaFile && doc?.text) {
+                anhTaiLieu = [];
+                kq = await trichLich({ ...ctx, fileText: doc.text.slice(0, cfg.maxFileChars), trich });
+            } else {
+                throw err;
+            }
+        }
+        if (opts.chiXem) return { kq, docCaFile, ...(anhTaiLieu.length ? { quaAnh: true } : {}) };
+        return { kq, docCaFile, ...(anhTaiLieu.length ? { quaAnh: true } : {}), ...apDungKetQua(kq, nguon, cfg) };
+    } finally {
+        renderedDoc?.don?.();
+    }
 }
 
 function baoCanFile(job, lyDo) {
@@ -1571,7 +1703,7 @@ export async function docAnhChatDangMo(khoa, { tuLuc, denLuc = Infinity, toiDa =
             isSelf: !!t.cuaToi, nguoiGui: t.cuaToi ? 'Tôi' : (t.nguoi || (laNhom ? '' : khoa)),
             content: '[Hình ảnh]', _skipWait: skipWait
         };
-        const saved = await luuAnhNhanh(msg, { maKho: t.maTin || null, skipRetry: true, scrollIfNeeded: true, waitLoadMs: 1200 }).catch(() => null);
+        const saved = await luuAnhNhanh(msg, { maKho: t.maTin || null, skipRetry: true, scrollIfNeeded: true, waitLoadMs: thoiGianChoDong(1200, { minMs: 500, maxMs: 3200 }) }).catch(() => null);
         if (saved?.fileIds?.length) soDaLuu++;
         if (cfg.enabled && cfg.ocrInlineImages && !t.cuaToi) {
             await xuLyAnh(msg, khoa, [], cfg).catch(e => logger.warn(`[Lịch] Lỗi OCR ảnh đọc bù ở "${khoa}": ${e.message}`));

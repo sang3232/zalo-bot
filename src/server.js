@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { bus } from './bus.js';
 import { logger } from './logger.js';
 import { loadConfig, saveConfig, ConfigError } from './config.js';
+import { getPaths } from './paths.js';
 import { listTasks, createTask, updateTask, deleteTask } from './tasks.js';
 import { getHistory } from './history.js';
 import { getSecret, setSecret } from './store.js';
@@ -27,7 +28,7 @@ import { listHoSo, themHoSo, suaHoSo, xoaHoSo } from './hoso.js';
 import { goiYHoSo } from './troly/goiyhoso.js';
 import { xuLyHanhDong, danhSachHanhDong } from './troly/hanhdong.js';
 import { docThoiDiem } from './troly/congcu.js';
-import { timFile, layFile, thongKeFile, docLai, moThuMucChua, quetVaLap, goiYSapXep, hoanTacLo, luuAnhTroLy, MAX_ANH_TRO_LY_MB, docAnhKho, datUuTienFile, henLapChiMuc, datRacFile, gomKhongQuanTrongVaoRac, khoiPhucTatCaRac, xoaVinhVienFile, donSachMucRac } from './khofile.js';
+import { timFile, layFile, thongKeFile, docLai, docLaiTatCa, moThuMucChua, quetVaLap, goiYSapXep, hoanTacLo, luuAnhTroLy, MAX_ANH_TRO_LY_MB, docAnhKho, datUuTienFile, henLapChiMuc, datRacFile, gomKhongQuanTrongVaoRac, khoiPhucTatCaRac, xoaVinhVienFile, donSachMucRac } from './khofile.js';
 import { deXuat } from './troly/hanhdong.js';
 import { taoBanTin, danhSachCanPhanHoi, boQuaPhanHoi } from './bantin.js';
 import { trangThaiAnDaXem, coTheTuMo } from './andaxem.js';
@@ -37,6 +38,8 @@ import { dsManhMoi, thongKeManhMoi, xuLyManhMoiThuCong } from './manhmoi.js';
 import { tomTatOnThi, chiTietOnThi, suaOnThi, lenKeHoachOn, soanCauHoi, themCauHoi, suaCauHoi, xoaCauHoi, ghiKetQua } from './onthi.js';
 import { kiemTraSucKhoeDOM, layBaoCaoDOMWatchdog } from './domwatchdog.js';
 import { layTrangZalo } from './autoplan.js';
+import { dongBoCauHinhTrang } from './listener.js';
+import { layThuHoiCamDoc, xoaThuHoiCamDoc } from './thuhoi.js';
 import { layTrangThaiMang, kiemTraMangNgay } from './ketnoimang.js';
 import { danhSachCachLy, thongKeCachLy, quetLai as quetLaiCachLy, xacNhan as xacNhanCachLy, xoa as xoaCachLy } from './cachly.js';
 import { layViTriNguoiDung, tinhNgayLeTrongNam, layNgayLeSapToi, dongBoNgayLeVaoLich } from './ngayle.js';
@@ -214,6 +217,7 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
     bus.on('an-da-xem', s => broadcast('an-da-xem', s));                // vừa chặn "đã xem" / tạm dừng tự mở chat
     bus.on('doc-bu', s => broadcast('doc-bu', s));                      // đọc bù khoảng vắng: bắt đầu / xong
     bus.on('thu-hoi', t => broadcast('thu-hoi', t));                    // tin bị người gửi thu hồi
+    bus.on('thu-hoi-camdoc', t => broadcast('thu-hoi-camdoc', t));      // tin thu hồi của đoạn chat Cấm đọc
     bus.on('mang', m => broadcast('mang', m));                          // trạng thái kết nối Internet / Zalo
     bus.on('status', s => broadcast('status', s));
     bus.on('config', c => broadcast('config', c));
@@ -231,7 +235,7 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             const hist = getHistory();
             const messages = khoAnToan(() => kho.boSungAnhLichSu(hist.messages), hist.messages);
             return sendJson(res, 200, {
-                bot: getBotStatus(), mang: khoAnToan(() => layTrangThaiMang()), ai: getAiStatus(config), localAi: trangThaiLocalAi(config), config, tasks: listTasks(), docs: listDocs(), memory: listGhiNho(),
+                bot: getBotStatus(), mang: khoAnToan(() => layTrangThaiMang()), ai: getAiStatus(config), localAi: trangThaiLocalAi(config), config, paths: getPaths(), tasks: listTasks(), docs: listDocs(), memory: listGhiNho(),
                 kho: khoAnToan(() => kho.thongKe()),
                 aiUsage: khoAnToan(() => thongKeAiUsage()),
                 duLieuMang: khoAnToan(() => thongKeDuLieu(14)),
@@ -317,6 +321,7 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
             bus.emit('config', config);
             bus.emit('ai');
             if (config.khoFile?.enabled) henLapChiMuc(500);
+            dongBoCauHinhTrang(layTrangZalo?.()).catch(() => {});
             const localAi = await apDungCauHinhMoi().catch(() => trangThaiLocalAi(config));
             bus.emit('local-ai', localAi);
             return sendJson(res, 200, { config, localAi });
@@ -486,6 +491,12 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         }
 
         // Tra cứu tin trong kho (trang Trợ lý → "Tra cứu tin"). Mốc thời gian: YYYY-MM-DD hoặc YYYY-MM-DDTHH:MM
+        if (method === 'GET' && route === '/api/recalls/camdoc') {
+            return sendJson(res, 200, { ok: true, items: layThuHoiCamDoc() });
+        }
+        if (method === 'DELETE' && route === '/api/recalls/camdoc') {
+            return sendJson(res, 200, xoaThuHoiCamDoc());
+        }
         if (method === 'GET' && route === '/api/messages') {
             const q = url.searchParams;
             const chu = (k, n) => String(q.get(k) || '').trim().slice(0, n) || undefined;
@@ -589,6 +600,11 @@ export function startServer({ port, getBotStatus, onTestMessage }) {
         }
         if (method === 'POST' && route === '/api/files/rescan') {
             return sendJson(res, 200, await quetVaLap());
+        }
+        if (method === 'POST' && route === '/api/files/reread-all') {
+            const body = await readBody(req).catch(() => ({}));
+            const phamVi = ['chua_vision', 'khong_chu_va_loi', 'tat_ca'].includes(body.phamVi) ? body.phamVi : 'chua_vision';
+            return sendJson(res, 200, { ok: true, ...docLaiTatCa({ phamVi, baoGomRac: body.baoGomRac === true }) });
         }
         // Khu cách ly (src/cachly.js): file dễ chạy mã tải từ Zalo — chỉ ra Kho file khi Chủ nhân xác nhận
         if (method === 'GET' && route === '/api/cach-ly') {

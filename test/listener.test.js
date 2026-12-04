@@ -23,7 +23,7 @@ const ghiConfig = (anDaXem = {}) => {
     fs.utimesSync(process.env.ZALOBOT_CONFIG, t, t);
 };
 ghiConfig();
-const { startMessageListener, _noiBo: listenerNoiBo } = await import('../src/listener.js');
+const { startMessageListener, dongBoCauHinhTrang, _noiBo: listenerNoiBo } = await import('../src/listener.js');
 const { ganTrang, ghiNhanTin, _noiBo } = await import('../src/autoplan.js');
 const { ganAnDaXem, trangThaiAnDaXem } = await import('../src/andaxem.js');
 const { docBuKhoangVang } = await import('../src/docbu.js');
@@ -543,12 +543,245 @@ try {
         ],
         [2, VOTE_1, VOTE_2, false, false, true]);
 
+    // --- Chặn ẩn & giữ nguyên tin / ảnh đã thu hồi ngay trên Zalo Web + bắt API recall ---
+    ghiConfig({ docDuTinBiCat: true, giuTinThuHoiTrenWeb: true });
+    await page.evaluate(() => { window.__zbGiuTinThuHoiWeb = true; });
+    await page.evaluate(() => doiDoanChat('Lớp 12A'));
+    await nghi(2600);
+
+    // 1) Thu hồi tin chữ trong khung chat -> giữ lại trong [data-zb-antithuhoi] + BO_QUA vẫn báo docKhungChat.thuHoi = true
+    thuHoi.length = 0;
+    let idGiuChu = '';
+    await sau(async () => {
+        idGiuChu = await page.evaluate(() => themTin({ ten: 'Cô Lan', chu: 'Lịch nộp báo cáo dời sang 19:00 tối nay nhé' }, 0));
+    }, 350);
+    await sau(() => page.evaluate((id) => thuHoiTin(id), idGiuChu), 500);
+    const ketQuaDomChu = await page.evaluate((id) => {
+        const box = document.querySelector(`#${id} [data-zb-antithuhoi="1"]`);
+        const doc = window.__zaloBotDocKhungChat().find(x => x.msgId === id);
+        return {
+            coBox: !!box,
+            text: box?.textContent || '',
+            docThuHoi: !!doc?.thuHoi
+        };
+    }, idGiuChu);
+    test('Chống thu hồi trên Web (tin chữ): giữ lại nguyên văn trong [data-zb-antithuhoi] & scanner vẫn biết đã thu hồi',
+        [ketQuaDomChu.coBox, ketQuaDomChu.text.includes('Lịch nộp báo cáo dời sang 19:00 tối nay nhé'), ketQuaDomChu.docThuHoi, thuHoi.some(e => e.msgId === idGiuChu)],
+        [true, true, true, true]);
+
+    // 2) Thu hồi tin ảnh trong khung chat -> giữ ảnh dataURL gốc hiển thị trực tiếp
+    thuHoi.length = 0;
+    let idGiuAnh = '';
+    await sau(async () => {
+        idGiuAnh = await page.evaluate(() => themTin({ ten: 'Cô Lan', anh: 1 }, 0));
+    }, 450);
+    await sau(() => page.evaluate((id) => thuHoiTin(id), idGiuAnh), 500);
+    const ketQuaDomAnh = await page.evaluate((id) => {
+        const img = document.querySelector(`#${id} [data-zb-antithuhoi="1"] img`);
+        return {
+            coImg: !!img,
+            src: img?.getAttribute('src') || ''
+        };
+    }, idGiuAnh);
+    test('Chống thu hồi trên Web (ảnh): giữ nguyên hình ảnh gốc hiển thị lại bên trong bong bóng',
+        [ketQuaDomAnh.coImg, ketQuaDomAnh.src.startsWith('data:image/')],
+        [true, true]);
+
+    // 3) Thanh bên (sidebar): giữ dòng xem trước khi đối phương thu hồi ở đoạn chat khác
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Tối 20:00 họp nhóm chốt slide bản cuối' })), 900);
+    m = await sau(() => page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Tin nhắn đã được thu hồi' })), 900);
+    const sidebarGiu = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('.msg-item')];
+        const row = rows.find(r => r.textContent.includes('Nhóm Dự án'));
+        const badge = row?.querySelector('[data-zb-sidebar-giu="1"]');
+        return badge?.textContent || '';
+    });
+    test('Chống thu hồi thanh bên: ghim lại xem trước gốc bằng [data-zb-sidebar-giu] & không báo nhầm thành tin mới',
+        [sidebarGiu.includes('Tối 20:00 họp nhóm chốt slide bản cuối'), m.length],
+        [true, 0]);
+
+    // 4) Tắt giuTinThuHoiTrenWeb -> không chèn hộp giữ lại trên Web nữa
+    await page.evaluate(() => { window.__zbGiuTinThuHoiWeb = false; });
+    thuHoi.length = 0;
+    let idTatGiu = '';
+    await sau(async () => {
+        idTatGiu = await page.evaluate(() => themTin({ ten: 'Cô Lan', chu: 'Tin thu hồi khi tắt giữ trên Web' }, 0));
+    }, 350);
+    await sau(() => page.evaluate((id) => thuHoiTin(id), idTatGiu), 450);
+    const coBoxKhiTat = await page.evaluate((id) => !!document.querySelector(`#${id} [data-zb-antithuhoi="1"]`), idTatGiu);
+    test('Tắt giữ tin thu hồi trên Web → không chèn hộp [data-zb-antithuhoi] nhưng vẫn ghi nhận thu hồi',
+        [coBoxKhiTat, thuHoi.some(e => e.msgId === idTatGiu)],
+        [false, true]);
+    await page.evaluate(() => { window.__zbGiuTinThuHoiWeb = true; });
+
+    // 5) Hook API/fetch bắt tín hiệu JSON chat.undo theo cliMsgId ngay cả khi chưa thu hồi DOM
+    let idApiThuHoi = '';
+    await sau(async () => {
+        idApiThuHoi = await page.evaluate(() => themTin({ ten: 'Cô Lan', chu: 'Tin bị bắt thu hồi ngay từ luồng API undo' }, 0));
+    }, 350);
+    const cliApi = idApiThuHoi.replace(/^bb_msg_id_/, '').replace(/_.*$/, '');
+    const apiUrl = 'https://tt-chat2-wpa.chat.zalo.me/api/message/undo';
+    await page.route(apiUrl, (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+            error_code: 0,
+            data: { msgType: 'chat.undo', cliMsgId: cliApi, dName: 'Cô Lan', threadName: 'Lớp 12A' }
+        })
+    }));
+    try {
+        kho.luuTin({ sender: 'Lớp 12A', groupName: 'Lớp 12A', isGroup: true, nguoiGui: 'Cô Lan', content: 'Tin bị bắt thu hồi ngay từ luồng API undo', kind: 'chat', msgId: `bb_msg_id_${cliApi}`, guiLuc: Date.now() });
+        thuHoi.length = 0;
+        await page.evaluate((u) => fetch(u).then(r => r.text()), apiUrl);
+        await nghi(250);
+        const evApi = thuHoi.find(e => e.kind === 'api' && e.cliMsgId === cliApi);
+        const danhDauApi = kho.danhDauThuHoi({ doanChat: '', msgId: '', cliMsgId: cliApi });
+        const tinSauApi = kho.timTin({ doanChat: 'Lớp 12A', tuKhoa: 'luong API undo' }).tin[0];
+        test('Hook fetch /api/message/undo bắt đúng cliMsgId + xem trước gốc & danhDauThuHoi khớp qua cliMsgId dù không có doanChat',
+            [
+                !!evApi,
+                evApi?.chat,
+                evApi?.xemTruoc,
+                Array.isArray(danhDauApi) && danhDauApi.length >= 1,
+                Boolean(tinSauApi?.thuHoiLuc)
+            ],
+            [true, 'Lớp 12A', 'Tin bị bắt thu hồi ngay từ luồng API undo', true, true]);
+    } finally {
+        await page.unroute(apiUrl).catch(() => {});
+    }
+
+    // Trả khung chat về My Documents trước khi kiểm tra thanh bên của Lớp 12A khi tắt Công tắc đọc đủ
+    await page.evaluate(() => doiDoanChat('My Documents'));
+    await nghi(600);
+
     // Công tắc tắt → không mở chat, xử lý bằng bản bị cắt
     ghiConfig({ docDuTinBiCat: false });
     const mo2 = (await daXem()).mo;
     m = await sau(() => page.evaluate(() => doiXemTruoc('Lớp 12A', { nguoi: 'Cô Lan', chu: 'Thông báo mới về lịch học bù vào…' })), 900);
     await handleMessage(m[0]);
     test('Công tắc "Đọc đủ tin bị cắt" tắt → không mở chat', [(await daXem()).mo, kho.timTin({ tuKhoa: 'lich hoc bu vao' }).tin[0]?.biCat], [mo2, true]);
+
+    // 6) Thu hồi siêu nhanh 0.08s ở thanh bên (hội thoại đang đóng)
+    thuHoi.length = 0;
+    const truoc80ms = nhan.length;
+    await page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Tin gửi xong thu hồi sau 0.08s' }));
+    await nghi(80);
+    await page.evaluate(() => doiXemTruoc('Mẹ', { nguoi: '', chu: 'Tin nhắn đã được thu hồi' }));
+    await nghi(450);
+    const tin80ms = nhan.slice(truoc80ms);
+    const badge80ms = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.msg-item')].find(r => r.textContent.includes('Mẹ'));
+        return row?.querySelector('[data-zb-sidebar-giu="1"]')?.textContent || '';
+    });
+    test('Thu hồi siêu nhanh 0.08s thanh bên: lưu tin gốc trước khi mất & giữ nguyên xem trước trên Web',
+        [
+            tin80ms.some(t => /thu hồi sau 0\.08s/i.test(t.content)),
+            thuHoi.some(e => e.kind === 'conv' && e.chat === 'Mẹ' && /thu hồi sau 0\.08s/i.test(e.xemTruoc || '')),
+            badge80ms.includes('Tin gửi xong thu hồi sau 0.08s')
+        ],
+        [true, true, true]);
+
+    // 7) Bắt tin gốc từ luồng API trước khi DOM kịp render (pull -> undo chỉ 50ms, không có bubble trên DOM)
+    thuHoi.length = 0;
+    const pullUrl = 'https://tt-chat2-wpa.chat.zalo.me/api/message/pull';
+    const undoUrl2 = 'https://tt-chat2-wpa.chat.zalo.me/api/message/undo';
+    const cliPull = String(Date.now());
+    const msgPull = String(9991000000 + Math.floor(Math.random() * 10000));
+    await page.route(pullUrl, (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+            error_code: 0,
+            data: {
+                msgs: [{
+                    cliMsgId: cliPull,
+                    msgId: msgPull,
+                    dName: 'Cô Lan',
+                    threadName: 'Lớp 12A',
+                    msg: 'Tin bắt từ JSON trước cả DOM',
+                    content: { title: 'Tin bắt từ JSON trước cả DOM' }
+                }]
+            }
+        })
+    }));
+    await page.route(undoUrl2, (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ error_code: 0, data: { cliMsgId: cliPull, msgId: msgPull } })
+    }));
+    try {
+        await page.evaluate(() => doiDoanChat('Lớp 12A'));
+        await nghi(200);
+        await page.evaluate(async ({ u1, u2, cId, mId }) => {
+            await fetch(u1).then(r => r.json()).catch(() => {});
+            await new Promise(r => setTimeout(r, 50));
+            await fetch(u2, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cliMsgId: cId, msgId: mId })
+            }).catch(() => {});
+        }, { u1: pullUrl, u2: undoUrl2, cId: cliPull, mId: msgPull });
+        await nghi(350);
+        test('Bắt tin gốc từ JSON API pull trước cả DOM khi bị undo sau 0.05s',
+            thuHoi.some(e => e.kind === 'api' && e.cliMsgId === cliPull && e.xemTruoc === 'Tin bắt từ JSON trước cả DOM'),
+            true);
+    } finally {
+        await page.unroute(pullUrl).catch(() => {});
+        await page.unroute(undoUrl2).catch(() => {});
+    }
+
+    // 8) Đoạn chat cấm đọc (camDoc): bình thường bỏ qua hoàn toàn, chỉ giữ + báo khi bật chongThuHoiCamDoc
+    const ghiCamDoc = (chongThuHoiCamDoc) => {
+        fs.writeFileSync(process.env.ZALOBOT_CONFIG, JSON.stringify({
+            ai: { enabled: false }, reminders: { enabled: false }, khoFile: { docAnhBangGLM: false },
+            camDoc: ['Nhóm Dự án'],
+            autoSchedule: { enabled: true, ocrInlineImages: true, visionFallback: false, scheduleFromText: false },
+            anDaXem: { enabled: true, tuMoChat: false, chongThuHoiCamDoc }
+        }));
+        const t = new Date(Date.now() + 200000 + Math.floor(Math.random() * 100000));
+        fs.utimesSync(process.env.ZALOBOT_CONFIG, t, t);
+    };
+    await page.evaluate(() => doiDoanChat('My Documents'));
+    await nghi(300);
+
+    ghiCamDoc(true);
+    await dongBoCauHinhTrang(page);
+    thuHoi.length = 0;
+    const truocCamDoc = nhan.length;
+    await page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Mật khẩu wifi mới là abc123' }));
+    await nghi(80);
+    await page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Tin nhắn đã được thu hồi' }));
+    await nghi(450);
+    const camDocBadgeBat = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.msg-item')].find(r => r.textContent.includes('Nhóm Dự án'));
+        return row?.querySelector('[data-zb-sidebar-giu="1"]')?.textContent || '';
+    });
+    test('camDoc bật chống thu hồi: tin thường vẫn bỏ qua, thu hồi 0.08s vẫn giữ & báo đúng',
+        [
+            nhan.length === truocCamDoc,
+            thuHoi.some(e => e.chat === 'Nhóm Dự án' && /abc123/.test(e.xemTruoc || '')),
+            camDocBadgeBat.includes('Mật khẩu wifi mới là abc123')
+        ],
+        [true, true, true]);
+
+    ghiCamDoc(false);
+    await dongBoCauHinhTrang(page);
+    thuHoi.length = 0;
+    await page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Tin cấm đọc không được giữ' }));
+    await nghi(80);
+    await page.evaluate(() => doiXemTruoc('Nhóm Dự án', { nguoi: 'Hùng', chu: 'Tin nhắn đã được thu hồi' }));
+    await nghi(450);
+    const camDocBadgeTat = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.msg-item')].find(r => r.textContent.includes('Nhóm Dự án'));
+        return row?.querySelector('[data-zb-sidebar-giu="1"]')?.textContent || '';
+    });
+    test('camDoc tắt chống thu hồi: không giữ trên Web và không phát sự kiện thu hồi',
+        [thuHoi.length, camDocBadgeTat],
+        [0, '']);
+
+    ghiConfig();
+    await dongBoCauHinhTrang(page);
 } finally {
     await browser.close();
 }

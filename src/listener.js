@@ -1,9 +1,11 @@
 import crypto from 'crypto';
 import { logger } from './logger.js';
 import { readJson, debouncedWriter } from './store.js';
-import { biCamDoc, demBoQua } from './camdoc.js';
+import { biCamDoc, chuanTenChat, demBoQua } from './camdoc.js';
 import { laTinThuHoi } from './filter.js';
 import { chuanTraLoi } from './kho.js';
+import { thoiGianChoDong } from './ketnoimang.js';
+import { loadConfig } from './config.js';
 
 export { laTinThuHoi };
 
@@ -98,6 +100,36 @@ export function hasOnlyStaleTimes(rawText, now = new Date()) {
     });
 }
 
+const cacheAnhMang = new Map();       // url → { url, b64, mime, dataUrl, at }
+const daGanCacheAnh = new WeakSet();
+const CACHE_ANH_MAX = 60;
+const CACHE_ANH_TTL_MS = 5 * 60 * 1000;
+
+function donCacheAnhMang() {
+    const cutoff = Date.now() - CACHE_ANH_TTL_MS;
+    for (const [u, v] of cacheAnhMang) if (v.at < cutoff) cacheAnhMang.delete(u);
+    while (cacheAnhMang.size > CACHE_ANH_MAX) cacheAnhMang.delete(cacheAnhMang.keys().next().value);
+}
+
+/** Lấy lại ảnh đã tải qua mạng trong Chromium (trước khi bị xoá DOM hoặc bị CORS chặn fetch trong trang) */
+export function layAnhTuCacheMang(urls = []) {
+    donCacheAnhMang();
+    const out = [];
+    for (const raw of (Array.isArray(urls) ? urls : [urls])) {
+        const u = String(raw || '').split('#')[0];
+        if (!u) continue;
+        let hit = cacheAnhMang.get(u);
+        if (!hit && u.includes('?')) {
+            const base = u.split('?')[0];
+            for (const [k, v] of cacheAnhMang) {
+                if (k.split('?')[0] === base) { hit = v; break; }
+            }
+        }
+        if (hit) out.push(hit);
+    }
+    return out;
+}
+
 /**
  * Khởi động hệ thống lắng nghe tin nhắn trên trang Zalo Web
  * @param {import('playwright').Page} page
@@ -106,18 +138,57 @@ export function hasOnlyStaleTimes(rawText, now = new Date()) {
 export async function startMessageListener(page, onMessageCallback, { onThuHoi = null } = {}) {
     logger.info('Đang khởi tạo bộ lắng nghe tin nhắn (tin cũ chỉ được ghi nhớ, không báo động)...');
 
-    // Tin bị thu hồi (src/thuhoi.js): { chat, msgId?, nguoi?, xemTruoc?, live }
+    if (page && !daGanCacheAnh.has(page)) {
+        daGanCacheAnh.add(page);
+        page.on('response', async (res) => {
+            try {
+                const url = String(res.url?.() || '').split('#')[0];
+                if (!/^https?:\/\//i.test(url) || res.status() !== 200) return;
+                const reqType = res.request?.()?.resourceType?.() || '';
+                const headers = res.headers?.() || {};
+                const ct = String(headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+                if (reqType !== 'image' && !/^image\//i.test(ct)) return;
+                const len = Number(headers['content-length'] || 0);
+                if (len > 2 * 1024 * 1024) return;
+                const buf = await res.body().catch(() => null);
+                if (!buf || buf.length < 300 || buf.length > 1.5 * 1048576) return;
+                const mime = ct.startsWith('image/') ? ct : 'image/jpeg';
+                const b64 = buf.toString('base64');
+                cacheAnhMang.set(url, { url, b64, mime, dataUrl: `data:${mime};base64,${b64}`, at: Date.now() });
+                donCacheAnhMang();
+            } catch { /* bỏ qua lỗi đọc body response */ }
+        });
+    }
+
+    try {
+        await page.exposeFunction('__zbLayAnhTuCacheMang', (urls) => layAnhTuCacheMang(urls).map(x => x.dataUrl));
+    } catch (e) {
+        if (!String(e.message).includes('has been already registered')) throw e;
+    }
+
+    // Tin bị thu hồi (src/thuhoi.js): { chat, msgId?, cliMsgId?, nguoi?, xemTruoc?, anhDataUrls?, live }
     try {
         await page.exposeFunction('__dispatchZaloThuHoi', (ev) => {
-            if (!ev || typeof ev.chat !== 'string' || !onThuHoi) return;
-            const chat = ev.chat.trim().slice(0, 200);
-            if (!chat || biCamDoc(chat)) return;
+            if (!ev || !onThuHoi) return;
+            const chat = typeof ev.chat === 'string' ? ev.chat.trim().slice(0, 200) : '';
+            const msgId = typeof ev.msgId === 'string' ? ev.msgId.slice(0, 100) : '';
+            const cliMsgId = typeof ev.cliMsgId === 'string' || typeof ev.cliMsgId === 'number'
+                ? String(ev.cliMsgId).replace(/\D/g, '').slice(0, 20) : '';
+            let choCamDoc = true;
+            try { choCamDoc = loadConfig().anDaXem?.chongThuHoiCamDoc !== false; } catch { /* mặc định bật */ }
+            if ((!chat && !msgId && !cliMsgId) || (chat && biCamDoc(chat) && !choCamDoc)) return;
+            const anhDataUrls = Array.isArray(ev.anhDataUrls)
+                ? ev.anhDataUrls.filter(s => typeof s === 'string' && s.startsWith('data:image/') && s.length <= 2 * 1024 * 1024).slice(0, 2)
+                : [];
             Promise.resolve(onThuHoi({
                 chat,
-                msgId: typeof ev.msgId === 'string' ? ev.msgId.slice(0, 100) : '',
+                msgId,
+                cliMsgId,
                 nguoi: String(ev.nguoi || '').slice(0, 200),
                 xemTruoc: String(ev.xemTruoc || '').slice(0, MAX_CONTENT_CHARS),
-                live: !!ev.live
+                ...(anhDataUrls.length ? { anhDataUrls } : {}),
+                live: !!ev.live,
+                kind: String(ev.kind || 'chat')
             })).catch(err => logger.warn(`[Listener] Lỗi khi xử lý tin thu hồi: ${err?.message || err}`));
         });
     } catch (e) {
@@ -186,14 +257,17 @@ export async function startMessageListener(page, onMessageCallback, { onThuHoi =
         }
     }
 
-    // 2. Inject Script quan sát DOM
+    // 2. Cài đặt hook API/WS bắt tín hiệu thu hồi & Script quan sát DOM + giữ tin thu hồi trên Web
+    await dongBoCauHinhTrang(page);
+    await page.addInitScript(caiDatChanThuHoiApi).catch(() => {});
     await injectObserver(page);
 
     // FIX: Nếu Zalo Web tự tải lại trang, MutationObserver cũ mất theo → bot vẫn "sống" (heartbeat OK)
     //      nhưng không bắt được tin nào nữa. Gắn lại observer sau mỗi lần trang load.
     page.on('load', async () => {
         try {
-            await page.waitForTimeout(RELOAD_SETTLE_MS);
+            await page.waitForTimeout(thoiGianChoDong(RELOAD_SETTLE_MS, { minMs: 2000, maxMs: 9000 }));
+            await dongBoCauHinhTrang(page);
             await injectObserver(page);
             logger.info('[Listener] Trang Zalo Web vừa tải lại → đã gắn lại bộ lắng nghe tin nhắn.');
         } catch (e) {
@@ -202,11 +276,245 @@ export async function startMessageListener(page, onMessageCallback, { onThuHoi =
     });
 
     // 3. Chờ hết giai đoạn khởi động (Zalo render xong danh sách → toàn bộ tin hiện có đã vào cache)
-    const ready = await page.waitForFunction(() => window.__zaloBotReady === true, null, { timeout: READY_TIMEOUT_MS })
-        .then(() => true, () => false);
+    const ready = await page.waitForFunction(() => window.__zaloBotReady === true, null, {
+        timeout: thoiGianChoDong(READY_TIMEOUT_MS, { minMs: 20000, maxMs: 65000 })
+    }).then(() => true, () => false);
     logger.info(ready
         ? '✅ Đã ghi nhớ tin nhắn cũ. Từ giờ chỉ tin MỚI mới được xử lý.'
         : '⚠️ Zalo Web render chậm, bộ lắng nghe vẫn chạy và tự sẵn sàng khi danh sách ổn định.');
+}
+
+export async function dongBoCauHinhTrang(page) {
+    if (!page || page.isClosed?.()) return;
+    let giu = true;
+    let camDocThuHoi = true;
+    let camDocList = [];
+    try {
+        const cfg = loadConfig();
+        giu = cfg.anDaXem?.giuTinThuHoiTrenWeb !== false;
+        camDocThuHoi = cfg.anDaXem?.chongThuHoiCamDoc !== false;
+        camDocList = (Array.isArray(cfg.camDoc) ? cfg.camDoc : []).map(chuanTenChat).filter(Boolean);
+    } catch { /* mặc định bật */ }
+    await page.evaluate(({ giu, camDocThuHoi, camDocList }) => {
+        window.__zbGiuTinThuHoiWeb = giu;
+        window.__zbChongThuHoiCamDoc = camDocThuHoi;
+        window.__zbCamDocList = camDocList;
+    }, { giu, camDocThuHoi, camDocList }).catch(() => {});
+}
+
+/** Chặn đọc luồng API/HTTP/WebSocket: lưu trước tin mới và bắt ngay tín hiệu thu hồi theo msgId/cliMsgId */
+function caiDatChanThuHoiApi() {
+    if (window.__zbThuHoiApiHookDaGan) return;
+    window.__zbThuHoiApiHookDaGan = true;
+
+    const MAY_ZALO_RE = /(?:^|\.)(?:chat\.zalo\.me|zaloapp\.com)$/i;
+    const URL_THU_HOI_RE = /\/api\/(?:message|group)\/(?:undo|recall)\b/i;
+    const LA_THU_HOI_CHU_RE = /^(?:tin nhắn đã (?:được )?thu hồi|message (?:was |has been )?(?:recalled|unsent)|you (?:unsent|recalled))/i;
+    const choPhepUrl = (urlStr) => {
+        try {
+            const u = new URL(String(urlStr || ''), location.href);
+            if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) return true;
+            return (u.protocol === 'https:' || u.protocol === 'wss:') && MAY_ZALO_RE.test(u.hostname);
+        } catch {
+            return false;
+        }
+    };
+
+    const layKho = () => {
+        if (!(window.__zbKhoTinGoc instanceof Map)) window.__zbKhoTinGoc = new Map();
+        return window.__zbKhoTinGoc;
+    };
+
+    const soiVaLuuTinMang = (obj) => {
+        if (!obj || typeof obj !== 'object') return;
+        const khoGoc = layKho();
+        const q = [{ v: obj, d: 0 }];
+        const seen = new Set();
+        let steps = 0;
+        while (q.length && steps++ < 120) {
+            const { v, d } = q.shift();
+            if (!v || typeof v !== 'object' || d > 5 || seen.has(v)) continue;
+            seen.add(v);
+            if (Array.isArray(v)) {
+                for (const item of v.slice(0, 40)) q.push({ v: item, d: d + 1 });
+                continue;
+            }
+            const msgType = String(v.msgType || v.action || v.cmd || v.type || '').toLowerCase();
+            const laUndo = msgType === 'undo' || msgType === 'chat.undo' || msgType === 'recall';
+            const cliId = String(v.cliMsgId || v.realMsgId || '').replace(/\D/g, '').slice(0, 20);
+            const rawId = String(v.msgId || (cliId ? `bb_msg_id_${cliId}` : '') || '').slice(0, 100);
+            const ndRaw = typeof v.content === 'string' ? v.content
+                : (typeof v.msg === 'string' && !/^\s*\{/.test(v.msg) ? v.msg
+                    : (typeof v.message === 'string' ? v.message
+                        : (typeof v.content?.title === 'string' ? v.content.title : '')));
+            const noiDung = String(ndRaw || '').trim().slice(0, 4000);
+            if (!laUndo && (cliId || rawId) && noiDung && !LA_THU_HOI_CHU_RE.test(noiDung)) {
+                const keyMain = rawId || `bb_msg_id_${cliId}`;
+                const cu = khoGoc.get(keyMain) || (cliId ? khoGoc.get(cliId) : null);
+                if (!cu || (!cu.noiDung && noiDung)) {
+                    const snap = {
+                        msgId: cu?.msgId || (cliId ? `bb_msg_id_${cliId}` : keyMain),
+                        cliMsgId: cliId || cu?.cliMsgId || '',
+                        chat: cu?.chat || String(v.chat || v.threadName || '').trim(),
+                        nguoiGui: cu?.nguoiGui || String(v.dName || v.senderName || '').trim(),
+                        cuaToi: cu?.cuaToi ?? false,
+                        guiLuc: cu?.guiLuc || Number(v.ts || v.sendDttm || v.serverTime || 0) || 0,
+                        noiDung: cu?.noiDung || noiDung,
+                        anhDataUrls: cu?.anhDataUrls || [],
+                        imgUrls: cu?.imgUrls || [],
+                        anhDaChup: !!cu?.anhDaChup,
+                        tuApi: true
+                    };
+                    for (const k of [snap.msgId, cliId, String(v.msgId || '').slice(0, 40), cliId ? `bb_msg_id_${cliId}` : ''].filter(Boolean)) {
+                        khoGoc.set(k, snap);
+                    }
+                    while (khoGoc.size > 3000) khoGoc.delete(khoGoc.values().next().value);
+                }
+            }
+            for (const k of Object.keys(v)) {
+                if (v[k] && typeof v[k] === 'object') q.push({ v: v[k], d: d + 1 });
+            }
+        }
+    };
+
+    const soiVaBaoThuHoi = (obj, url = '') => {
+        if (!obj || typeof obj !== 'object') return false;
+        const khoGoc = layKho();
+        const q = [{ v: obj, d: 0 }];
+        const seen = new Set();
+        let thay = false;
+        let steps = 0;
+        while (q.length && steps++ < 150) {
+            const { v, d } = q.shift();
+            if (!v || typeof v !== 'object' || d > 5 || seen.has(v)) continue;
+            seen.add(v);
+            if (Array.isArray(v)) {
+                for (const item of v.slice(0, 40)) q.push({ v: item, d: d + 1 });
+                continue;
+            }
+            const msgType = String(v.msgType || v.action || v.cmd || v.type || '').toLowerCase();
+            const laUndo = msgType === 'undo' || msgType === 'chat.undo' || msgType === 'recall' || URL_THU_HOI_RE.test(url);
+            const cliId = String(v.cliMsgId || v.realMsgId || '').replace(/\D/g, '').slice(0, 20);
+            const rawId = String(v.msgId || v.id || (cliId ? `bb_msg_id_${cliId}` : '') || '').slice(0, 100);
+            if (laUndo && (cliId || rawId)) {
+                thay = true;
+                // Chớp ngay DOM hiện tại trước khi Zalo React kịp đổi thành "Tin nhắn đã được thu hồi"
+                try { window.__zbChupBubbleTheoId?.(rawId, cliId); } catch { /* bỏ */ }
+                const goc = (khoGoc && (khoGoc.get(rawId) || khoGoc.get(cliId) || (cliId ? khoGoc.get(`bb_msg_id_${cliId}`) : null))) || null;
+                try {
+                    window.__dispatchZaloThuHoi?.({
+                        kind: 'api',
+                        chat: goc?.chat || String(v.chat || v.threadName || '').trim(),
+                        msgId: goc?.msgId || rawId,
+                        cliMsgId: cliId || goc?.cliMsgId || '',
+                        nguoi: goc?.nguoiGui || String(v.dName || v.senderName || '').trim(),
+                        xemTruoc: goc?.noiDung || String(v.originalContent || v.xemTruoc || '').trim(),
+                        ...(goc?.anhDataUrls?.length ? { anhDataUrls: goc.anhDataUrls } : {}),
+                        live: true
+                    });
+                    window.__zbGiuTinThuHoiTheoMa?.(rawId, cliId, goc);
+                } catch { /* bỏ qua */ }
+            }
+            for (const k of Object.keys(v)) {
+                if (v[k] && typeof v[k] === 'object') q.push({ v: v[k], d: d + 1 });
+            }
+        }
+        return thay;
+    };
+
+    const quetChuoiMang = (raw, url = '') => {
+        if (typeof raw !== 'string' || !raw || raw.length > 262144) return;
+        try {
+            const parsed = JSON.parse(raw);
+            soiVaLuuTinMang(parsed);
+            soiVaBaoThuHoi(parsed, url);
+        } catch {
+            if (URL_THU_HOI_RE.test(url)) {
+                try {
+                    const p = new URLSearchParams(raw);
+                    const paramsStr = p.get('params') || '';
+                    if (paramsStr.startsWith('{')) quetChuoiMang(paramsStr, url);
+                    else {
+                        const obj = Object.fromEntries(p.entries());
+                        if (obj.cliMsgId || obj.msgId) soiVaBaoThuHoi(obj, url);
+                    }
+                } catch { /* bỏ */ }
+            }
+        }
+    };
+
+    if (typeof window.fetch === 'function') {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async function (...args) {
+            const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+            try {
+                if (choPhepUrl(reqUrl) && typeof args[1]?.body === 'string') {
+                    quetChuoiMang(args[1].body, reqUrl);
+                }
+            } catch { /* bỏ */ }
+            const res = await origFetch(...args);
+            try {
+                if (choPhepUrl(reqUrl)) {
+                    const ct = res.headers?.get?.('content-type') || '';
+                    if (/json|text/i.test(ct) || URL_THU_HOI_RE.test(reqUrl)) {
+                        res.clone().text().then((raw) => quetChuoiMang(raw, reqUrl)).catch(() => {});
+                    }
+                }
+            } catch { /* giữ nguyên luồng fetch gốc */ }
+            return res;
+        };
+    }
+
+    if (typeof window.XMLHttpRequest === 'function') {
+        const origOpen = window.XMLHttpRequest.prototype.open;
+        const origSend = window.XMLHttpRequest.prototype.send;
+        window.XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+            this.__zbUrl = String(url || '');
+            return origOpen.call(this, method, url, ...rest);
+        };
+        window.XMLHttpRequest.prototype.send = function (...args) {
+            try {
+                if (choPhepUrl(this.__zbUrl) && typeof args[0] === 'string') quetChuoiMang(args[0], this.__zbUrl);
+            } catch { /* bỏ */ }
+            this.addEventListener('load', function () {
+                try {
+                    const url = this.__zbUrl || this.responseURL || '';
+                    if (!choPhepUrl(url)) return;
+                    const txt = typeof this.responseText === 'string' ? this.responseText : '';
+                    if (txt) quetChuoiMang(txt, url);
+                } catch { /* bỏ */ }
+            });
+            return origSend.apply(this, args);
+        };
+    }
+
+    if (typeof window.WebSocket === 'function') {
+        const OrigWS = window.WebSocket;
+        const WrappedWS = function (url, protocols) {
+            const ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+            try {
+                if (choPhepUrl(url)) {
+                    const origSendWs = ws.send.bind(ws);
+                    ws.send = function (data, ...rest) {
+                        try {
+                            if (typeof data === 'string' && /undo|recall/i.test(data)) quetChuoiMang(data, String(url || ''));
+                        } catch { /* bỏ */ }
+                        return origSendWs(data, ...rest);
+                    };
+                    ws.addEventListener('message', (ev) => {
+                        try {
+                            if (typeof ev.data !== 'string' || ev.data.length > 262144) return;
+                            if (/undo|recall|cliMsgId|msgId/i.test(ev.data)) quetChuoiMang(ev.data, String(url || ''));
+                        } catch { /* khung mã hóa hoặc không phải JSON */ }
+                    });
+                }
+            } catch { /* giữ WebSocket gốc */ }
+            return ws;
+        };
+        WrappedWS.prototype = OrigWS.prototype;
+        Object.assign(WrappedWS, OrigWS);
+        window.WebSocket = WrappedWS;
+    }
 }
 
 /**
@@ -214,6 +522,7 @@ export async function startMessageListener(page, onMessageCallback, { onThuHoi =
  * @param {import('playwright').Page} page
  */
 async function injectObserver(page) {
+    await page.evaluate(caiDatChanThuHoiApi);
     await page.evaluate(quanSatTrang);
 }
 
@@ -260,27 +569,34 @@ function quanSatTrang() {
         chatRieng: '.msg-item[data-id="div_TabMsg_ThrdChFileXFER"]',
         tieuDePhuChatRieng: '#header [data-translate-inner="STR_SEND2ME_STATUS_TEXT_CLOUD"]'
     };
-    // Phần trong khung tin không phải nội dung: giờ gửi, trạng thái, cảm xúc, menu nổi, nhãn Cloud...
+    // Phần trong khung tin không phải nội dung: giờ gửi, trạng thái, cảm xúc, menu nổi, nhãn Cloud, khối giữ tin thu hồi...
     const BO_QUA = [
         '.message-reaction-container', '.emoji-list-wrapper', '.react-effect',
         '.message-content-send-time-wrapper', '.bubble-message-time-status', '.card-send-time',
         '.bubble-message-status', '.floating-menu-wrapper', '.cloud-status',
         '.file-message__content-info-preview-file', '.file-message__content-actions',
-        '.image-box__preview-thumb', '.qu-ba', SEL.nguoiGuiTrongNhom, 'script', 'style'
+        '.image-box__preview-thumb', '.qu-ba', '[data-zb-antithuhoi]', '[data-zb-sidebar-giu]',
+        SEL.nguoiGuiTrongNhom, 'script', 'style'
     ].join(', ');
     const KHOI = /^(DIV|P|LI|UL|OL|TR|TABLE|SECTION|ARTICLE|HEADER|FOOTER|BLOCKQUOTE|PRE|H[1-6])$/;
 
     // Khi mở / chuyển sang một đoạn chat, Zalo render cả lịch sử cùng lúc → không được coi là tin mới
-    const SETTLE_MS = 2500;   // Sau khi đổi đoạn chat, mọi tin render trong khoảng này là lịch sử
+    // Thời gian chờ tự co giãn theo window.__zbHeSoChoMang (do ketnoimang.js đồng bộ vào trang)
+    const docHeSo = () => {
+        const v = Number(window.__zbHeSoChoMang);
+        if (Number.isFinite(v) && v > 0) return v;
+        const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+        if (c?.effectiveType === 'slow-2g') return 1.9;
+        if (c?.effectiveType === '2g') return 1.65;
+        if (c?.effectiveType === '3g') return 1.25;
+        return 1;
+    };
+    const choDong = (coSo, min, max) => Math.min(max, Math.max(min, Math.round(coSo * docHeSo())));
     const BURST_LIMIT = 6;    // Một lượt mutation thêm nhiều hơn số tin này → lịch sử
-    const QUET_THANH_BEN_MS = 400;
     const TIN_MOI_MS = 5 * 60 * 1000;   // gửi quá 5 phút trước (theo giờ gửi thật của tin) → tin cũ
 
-    // FIX (tin cũ lúc khởi động / Zalo tải lại): chỉ sẵn sàng khi danh sách đã "yên" WARMUP_QUIET_MS;
+    // FIX (tin cũ lúc khởi động / Zalo tải lại): chỉ sẵn sàng khi danh sách đã "yên" warmupQuiet;
     //      trong lúc chờ, mọi tin chỉ được ghi nhớ.
-    const WARMUP_MIN_MS = 5000;
-    const WARMUP_QUIET_MS = 2500;
-    const WARMUP_MAX_MS = 30000;
     const startedAt = Date.now();
     let lastActivity = Date.now();
     let isReady = false;
@@ -288,7 +604,9 @@ function quanSatTrang() {
 
     const nhomTheoTen = new Map();      // tên đoạn chat → là nhóm? (học từ thanh bên)
     const xemTruocCu = new Map();       // tên đoạn chat → nội dung xem trước lần quét trước
+    const kyHieuTucThi = new Map();     // tên đoạn chat → chữ vừa thấy lúc 0ms (tránh kẹt khi 2 tin thu hồi liên tiếp <0.2s)
     const tinCuoi = new Map();          // tên đoạn chat → { nguoi, chu, luc } tin thật gần nhất đã báo
+    const sidebarSnapTucThi = new Map(); // chụp tức thì ở 0ms khi DOM thanh bên đổi (không chạm tinCuoi/xemTruocCu của quetThanhBen)
     const THU_HOI_MAU = [
         ['tin nhắn đã được thu hồi', 13],
         ['tin nhắn đã thu hồi', 13],
@@ -520,7 +838,7 @@ function quanSatTrang() {
             || /đã ghim (?:một )?tin nhắn|pinned a message/i.test(content);
 
         const isGroup = !rieng && (nhomTheoTen.has(title) ? nhomTheoTen.get(title) : (!!nguoi || title.includes('Nhóm')));
-        return {
+        const info = {
             kind: poll ? 'poll' : (isPinned ? 'pin' : 'chat'),
             sender: isSelf ? `Tôi (ở ${title})` : title,
             nguoiGui: isSelf || rieng ? 'Tôi' : (nguoi || (isGroup ? '' : title)),
@@ -536,10 +854,257 @@ function quanSatTrang() {
             ...(traLoi ? { traLoi } : {}),
             tuHuy: !!item.querySelector(SEL.tuHuy),
             msgId: khungTin?.id || '',
+            cliMsgId: duLieu?.cliMsgId ? String(duLieu.cliMsgId).replace(/\D/g, '').slice(0, 20) : '',
             guiLuc: thoiDiemGui(khungTin, duLieu),
             gioGui: [...item.querySelectorAll(SEL.gioGui)].map(e => e.textContent.trim()).join('\n')
         };
+        luuTinGoc(khungTin, duLieu, info, anhEls);
+        return info;
     }
+
+    const chuanTenWeb = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[\u00a0\u2007\u202f]/g, ' ')
+        .replace(/\s+/g, ' ').trim().toLowerCase();
+    const laCamDocWeb = (chat) => {
+        const ds = Array.isArray(window.__zbCamDocList) ? window.__zbCamDocList : [];
+        const k = chuanTenWeb(chat);
+        return !!k && ds.includes(k);
+    };
+    const duocGiuWeb = (chat) => window.__zbGiuTinThuHoiWeb !== false && (window.__zbChongThuHoiCamDoc !== false || !laCamDocWeb(chat));
+
+    const LS_THUHOI_KEY = '__zb_thuhoi_web_v1';
+    const MAX_LS_THUHOI = 60;
+    const tinGocTheoMa = window.__zbKhoTinGoc instanceof Map ? window.__zbKhoTinGoc : new Map();
+    window.__zbKhoTinGoc = tinGocTheoMa;
+    const anhDangChup = new Set();
+
+    function taiTuBoNhoWeb() {
+        try {
+            const raw = window.localStorage?.getItem?.(LS_THUHOI_KEY);
+            if (!raw) return;
+            const arr = JSON.parse(raw);
+            if (!Array.isArray(arr)) return;
+            for (const x of arr) {
+                if (!x || (!x.msgId && !x.cliMsgId)) continue;
+                const snap = {
+                    msgId: x.msgId || (x.cliMsgId ? `bb_msg_id_${x.cliMsgId}` : ''),
+                    cliMsgId: x.cliMsgId || '',
+                    chat: x.chat || '',
+                    nguoiGui: x.nguoiGui || '',
+                    cuaToi: !!x.cuaToi,
+                    guiLuc: x.guiLuc || 0,
+                    noiDung: x.noiDung || '',
+                    anhDataUrls: Array.isArray(x.anhDataUrls) ? x.anhDataUrls : [],
+                    imgUrls: [],
+                    anhDaChup: true
+                };
+                for (const k of [snap.msgId, snap.cliMsgId, snap.cliMsgId ? `bb_msg_id_${snap.cliMsgId}` : ''].filter(Boolean)) {
+                    if (!tinGocTheoMa.has(k)) tinGocTheoMa.set(k, snap);
+                }
+            }
+        } catch { /* bỏ qua nếu trang không hỗ trợ localStorage */ }
+    }
+    taiTuBoNhoWeb();
+
+    function luuVaoBoNhoWeb(snap) {
+        if (!snap || (!snap.msgId && !snap.cliMsgId) || (!snap.noiDung && !(snap.anhDataUrls?.length))) return;
+        try {
+            const raw = window.localStorage?.getItem?.(LS_THUHOI_KEY);
+            const cu = raw ? JSON.parse(raw) : [];
+            const list = Array.isArray(cu) ? cu.filter(x => x && x.msgId !== snap.msgId && (!snap.cliMsgId || x.cliMsgId !== snap.cliMsgId)) : [];
+            const anhGiu = (snap.anhDataUrls || []).filter(s => typeof s === 'string' && s.length <= 140000).slice(0, 1);
+            list.push({
+                msgId: snap.msgId || '',
+                cliMsgId: snap.cliMsgId || '',
+                chat: snap.chat || '',
+                nguoiGui: snap.nguoiGui || '',
+                cuaToi: !!snap.cuaToi,
+                guiLuc: snap.guiLuc || 0,
+                noiDung: String(snap.noiDung || '').slice(0, 1200),
+                anhDataUrls: anhGiu
+            });
+            window.localStorage?.setItem?.(LS_THUHOI_KEY, JSON.stringify(list.slice(-MAX_LS_THUHOI)));
+        } catch { /* bỏ qua nếu tràn quota */ }
+    }
+
+    function boSungAnhVaoHopDom(snap) {
+        if (!snap?.msgId || !Array.isArray(snap.anhDataUrls) || !snap.anhDataUrls.length) return;
+        const khung = document.getElementById(snap.msgId);
+        const box = khung?.querySelector?.('[data-zb-antithuhoi="1"]');
+        if (!box || box.querySelector('img')) return;
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;';
+        for (const src of snap.anhDataUrls) {
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = 'Ảnh đã thu hồi';
+            img.style.cssText = 'max-width:220px;max-height:220px;border-radius:6px;object-fit:contain;border:1px solid rgba(0,0,0,0.12);';
+            wrap.appendChild(img);
+        }
+        box.appendChild(wrap);
+        if (duocGiuWeb(snap.chat)) luuVaoBoNhoWeb(snap);
+    }
+
+    function chupAnhBubble(anhEls, snap) {
+        if (!anhEls?.length || !snap) return;
+        const imgUrls = [...new Set(anhEls.map(i => i?.src || '').filter(Boolean))].slice(0, 4);
+        if (imgUrls.length) snap.imgUrls = imgUrls;
+        if (snap.anhDaChup || anhDangChup.has(snap.msgId)) return;
+        anhDangChup.add(snap.msgId);
+        (async () => {
+            const urls = [];
+            const thieuCache = [];
+            for (const src of imgUrls.slice(0, 2)) {
+                try {
+                    if (src.startsWith('data:image/')) {
+                        if (src.length <= 2 * 1024 * 1024) urls.push(src);
+                        continue;
+                    }
+                    const blob = await (await fetch(src)).blob();
+                    if (blob.type.startsWith('image/') && blob.size <= 1.5 * 1024 * 1024) {
+                        const dataUrl = await new Promise((ok, loi) => {
+                            const r = new FileReader();
+                            r.onload = () => ok(String(r.result || ''));
+                            r.onerror = () => loi(r.error);
+                            r.readAsDataURL(blob);
+                        });
+                        if (dataUrl) { urls.push(dataUrl); continue; }
+                    }
+                } catch { /* thử fallback cache mạng Chromium */ }
+                if (/^https?:\/\//i.test(src)) thieuCache.push(src);
+            }
+            if (thieuCache.length && typeof window.__zbLayAnhTuCacheMang === 'function') {
+                try {
+                    const tuCache = await window.__zbLayAnhTuCacheMang(thieuCache);
+                    if (Array.isArray(tuCache)) {
+                        for (const u of tuCache) if (typeof u === 'string' && u.startsWith('data:image/')) urls.push(u);
+                    }
+                } catch { /* bỏ */ }
+            }
+            if (urls.length) {
+                snap.anhDataUrls = urls.slice(0, 2);
+                boSungAnhVaoHopDom(snap);
+            }
+            snap.anhDaChup = true;
+        })().catch(() => {}).finally(() => { anhDangChup.delete(snap.msgId); });
+    }
+
+    function luuTinGoc(khungTin, duLieu, info, anhEls) {
+        if (!info || !info.content || laThuHoi(info.content)) return;
+        const msgId = khungTin?.id || '';
+        const cliId = duLieu?.cliMsgId ? String(duLieu.cliMsgId).replace(/\D/g, '').slice(0, 20) : '';
+        const realId = duLieu?.realMsgId ? String(duLieu.realMsgId).slice(0, 40) : '';
+        const mId = duLieu?.msgId ? String(duLieu.msgId).slice(0, 40) : '';
+        const keys = [msgId, cliId, realId, mId].filter(Boolean);
+        if (!keys.length) return;
+        const cu = tinGocTheoMa.get(msgId) || (cliId ? tinGocTheoMa.get(cliId) : null);
+        const snap = {
+            msgId: msgId || (cliId ? `bb_msg_id_${cliId}` : ''),
+            cliMsgId: cliId,
+            chat: info.groupName || cu?.chat || '',
+            nguoiGui: info.nguoiGui || cu?.nguoiGui || '',
+            cuaToi: !!info.isSelf,
+            guiLuc: info.guiLuc || cu?.guiLuc || 0,
+            noiDung: info.content || cu?.noiDung || '',
+            anhDataUrls: cu?.anhDataUrls || [],
+            imgUrls: cu?.imgUrls || [],
+            anhDaChup: !!cu?.anhDaChup
+        };
+        for (const k of keys) {
+            tinGocTheoMa.set(k, snap);
+        }
+        while (tinGocTheoMa.size > 3000) {
+            tinGocTheoMa.delete(tinGocTheoMa.values().next().value);
+        }
+        if (info.soAnh > 0 && anhEls?.length && !snap.anhDataUrls.length) {
+            chupAnhBubble(anhEls, snap);
+        }
+    }
+
+    function timKhungTheoMa(rawId, cliId) {
+        if (rawId) {
+            const el = document.getElementById(rawId);
+            if (el) return el;
+        }
+        if (cliId) return document.querySelector(`[id^="bb_msg_id_${cliId}"]`);
+        return null;
+    }
+
+    function timTinGoc(khung, duLieu) {
+        const keys = [
+            khung?.id || '',
+            duLieu?.cliMsgId ? String(duLieu.cliMsgId).replace(/\D/g, '').slice(0, 20) : '',
+            duLieu?.realMsgId ? String(duLieu.realMsgId).slice(0, 40) : '',
+            duLieu?.msgId ? String(duLieu.msgId).slice(0, 40) : ''
+        ].filter(Boolean);
+        for (const k of keys) {
+            const v = tinGocTheoMa.get(k);
+            if (v) return v;
+        }
+        return null;
+    }
+
+    function giuTinThuHoiTrenDom(khung, goc) {
+        const chatTitle = goc?.chat || getChatTitle();
+        if (!khung || !goc || !duocGiuWeb(chatTitle)) return;
+        if (khung.querySelector('[data-zb-antithuhoi="1"]')) return;
+        if (!goc.noiDung && !(goc.anhDataUrls?.length)) return;
+        luuVaoBoNhoWeb(goc);
+        const box = document.createElement('div');
+        box.setAttribute('data-zb-antithuhoi', '1');
+        box.style.cssText = 'margin-top:6px;padding:6px 10px;border-left:3px solid #f59e0b;background:rgba(245,158,11,0.12);border-radius:6px;font-size:12.5px;line-height:1.45;color:inherit;';
+        const head = document.createElement('div');
+        head.style.cssText = 'font-weight:600;color:#b45309;margin-bottom:3px;font-size:11.5px;';
+        head.textContent = '↩️ Đã bị thu hồi — ZaloBot giữ lại nội dung gốc:';
+        box.appendChild(head);
+        const laChiNhanAnh = /^\[?(?:\d+\s+)?(?:hình ảnh|ảnh|image|photo)\]?$/i.test(String(goc.noiDung || '').trim());
+        if (goc.noiDung && (!laChiNhanAnh || !goc.anhDataUrls?.length)) {
+            const txt = document.createElement('div');
+            txt.style.cssText = 'white-space:pre-wrap;word-break:break-word;';
+            txt.textContent = goc.noiDung;
+            box.appendChild(txt);
+        }
+        if (Array.isArray(goc.anhDataUrls) && goc.anhDataUrls.length) {
+            const wrap = document.createElement('div');
+            wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;';
+            for (const src of goc.anhDataUrls) {
+                const img = document.createElement('img');
+                img.src = src;
+                img.alt = 'Ảnh đã thu hồi';
+                img.style.cssText = 'max-width:220px;max-height:220px;border-radius:6px;object-fit:contain;border:1px solid rgba(0,0,0,0.12);';
+                wrap.appendChild(img);
+            }
+            box.appendChild(wrap);
+        }
+        khung.appendChild(box);
+    }
+
+    function giuSidebarThuHoi(muc, cuoi, tenChat = '') {
+        if (!muc || !cuoi?.chu || !duocGiuWeb(tenChat)) return;
+        const xt = muc.querySelector(SEL.xemTruoc);
+        if (!xt) return;
+        let tag = xt.querySelector('[data-zb-sidebar-giu="1"]');
+        if (!tag) {
+            tag = document.createElement('span');
+            tag.setAttribute('data-zb-sidebar-giu', '1');
+            tag.style.cssText = 'margin-left:4px;color:#b45309;font-size:11px;font-weight:500;';
+            xt.appendChild(tag);
+        }
+        tag.textContent = ` · Gốc: ${cuoi.chu.slice(0, 50)}`;
+    }
+
+    window.__zbChupBubbleTheoId = (rawId, cliId) => {
+        const khung = timKhungTheoMa(rawId, cliId);
+        if (!khung || laThuHoi(layChu(khung).replace(/\n/g, ' ').trim())) return;
+        const item = khung.closest(SEL.tinNhan);
+        if (item) describeChatNode(item);
+    };
+    window.__zbGiuTinThuHoiTheoMa = (rawId, cliId, gocFallback) => {
+        const khung = timKhungTheoMa(rawId, cliId);
+        if (!khung || !laThuHoi(layChu(khung).replace(/\n/g, ' ').trim())) return;
+        const goc = timTinGoc(khung, duLieuTin(khung)) || gocFallback;
+        giuTinThuHoiTrenDom(khung, goc);
+    };
 
     // FIX: Ở danh sách hội thoại, tin MỚI luôn mang nhãn "Vài giây" / "1 phút"...
     //      Nhãn "2 giờ", "Hôm qua", "T2", "15/07" = tin cũ được render lại.
@@ -605,9 +1170,29 @@ function quanSatTrang() {
         const item = khung.closest(SEL.tinNhan);
         if (item && (item.matches('.me') || item.querySelector(SEL.laToi))) return false;
         if (!laThuHoi(layChu(khung).replace(/\n/g, ' ').trim())) return false;
+        const duLieu = duLieuTin(khung);
+        const goc = timTinGoc(khung, duLieu);
         const title = getChatTitle();
-        if (!laChatRieng(title)) baoThuHoi({ kind: 'chat', chat: title, msgId: khung.id, live });
+        if (!laChatRieng(title)) {
+            baoThuHoi({
+                kind: 'chat',
+                chat: title,
+                msgId: khung.id,
+                cliMsgId: goc?.cliMsgId || (duLieu?.cliMsgId ? String(duLieu.cliMsgId).replace(/\D/g, '').slice(0, 20) : ''),
+                nguoi: goc?.nguoiGui || '',
+                xemTruoc: goc?.noiDung || '',
+                ...(goc?.anhDataUrls?.length ? { anhDataUrls: goc.anhDataUrls } : {}),
+                live
+            });
+        }
+        giuTinThuHoiTrenDom(khung, goc);
         return true;
+    }
+
+    function capNhatKhungTinGoc(khung) {
+        if (!khung || !khung.isConnected) return;
+        const item = khung.closest(SEL.tinNhan);
+        if (item) describeChatNode(item);
     }
 
     // Đọc bù (src/docbu.js) & đọc đủ (src/docdu.js): mọi tin đang hiện trong khung chat đang mở, kể cả tin cũ.
@@ -656,6 +1241,63 @@ function quanSatTrang() {
         return ds;
     };
 
+    // Chụp ngay tại 0ms từng dòng thanh bên vừa đổi trong MutationObserver (tránh mất khi thu hồi sau 0.1-0.8s)
+    function batThanhBenTucThi(mucSet) {
+        if (!mucSet?.size) return;
+        const dangMo = getChatTitle();
+        for (const muc of mucSet) {
+            if (!muc || !muc.isConnected) continue;
+            const h = docHoiThoai(muc);
+            if (!h || !h.noiDung) continue;
+            if (h.rieng) tenChatRieng = h.ten;
+            const laNhom = h.laNhom || (!!nhomTheoTen.get(h.ten) && !h.rieng);
+            nhomTheoTen.set(h.ten, laNhom);
+            const kyHieu = `${h.nguoi}|${h.noiDung}`;
+            const kyHieuTruoc = kyHieuTucThi.get(h.ten) ?? xemTruocCu.get(h.ten);
+            if (kyHieuTruoc === kyHieu) continue;
+            kyHieuTucThi.set(h.ten, kyHieu);
+            if (laThuHoi(h.noiDung)) {
+                xemTruocCu.set(h.ten, kyHieu);
+                const cuoi = sidebarSnapTucThi.get(h.ten) || tinCuoi.get(h.ten);
+                if (isReady && (kyHieuTruoc !== undefined || cuoi) && cuoi && cuoi.chu && !h.laToi && !h.rieng && !laThuHoi(cuoi.chu)) {
+                    const tinDaGui = tinCuoi.get(h.ten);
+                    const daGuiBanNay = !!(tinDaGui && tinDaGui.daDispatch && tinDaGui.nguoi === cuoi.nguoi && tinDaGui.chu === cuoi.chu);
+                    if (!daGuiBanNay && !cuoi.daDispatch && (cuoi.vuaGui || Date.now() - cuoi.luc < 5000)) {
+                        cuoi.daDispatch = true;
+                        tinCuoi.set(h.ten, { ...cuoi, daDispatch: true });
+                        dispatch({
+                            kind: 'conv',
+                            sender: h.ten,
+                            nguoiGui: cuoi.rieng ? 'Tôi' : (cuoi.laNhom ? cuoi.nguoi : h.ten),
+                            content: cuoi.chu,
+                            isGroup: cuoi.laNhom,
+                            groupName: h.ten,
+                            isSelf: false,
+                            kenhCuaToi: !!cuoi.rieng,
+                            file: cuoi.file
+                        }, !!cuoi.vuaGui && h.ten !== dangMo);
+                    }
+                    baoThuHoi({ kind: 'conv', chat: h.ten, nguoi: laNhom ? cuoi.nguoi : h.ten, xemTruoc: cuoi.chu, live: true });
+                    giuSidebarThuHoi(muc, cuoi, h.ten);
+                }
+                continue;
+            }
+            const cuSu = muc.querySelector('[data-zb-sidebar-giu="1"]');
+            if (cuSu) cuSu.remove();
+            const cu = sidebarSnapTucThi.get(h.ten);
+            if (cu && cu.nguoi === h.nguoi && cu.chu === h.noiDung) {
+                cu.vuaGui = cu.vuaGui || h.vuaGui;
+                cu.luc = Date.now();
+            } else {
+                sidebarSnapTucThi.set(h.ten, {
+                    nguoi: h.nguoi, chu: h.noiDung, vuaGui: h.vuaGui, rieng: h.rieng,
+                    laNhom, file: h.file, daDispatch: false, luc: Date.now()
+                });
+            }
+            if (xemTruocCu.get(h.ten) !== kyHieu) lastActivity = Date.now();
+        }
+    }
+
     // Thanh bên là danh sách React ảo: tin mới đến thì CHỮ trong dòng có sẵn đổi, không có phần tử mới
     // → so nội dung xem trước của từng đoạn chat với lần quét trước.
     function quetThanhBen() {
@@ -671,19 +1313,26 @@ function quanSatTrang() {
             const kyHieuTruoc = xemTruocCu.get(h.ten);
             if (kyHieuTruoc === kyHieu) return;
             xemTruocCu.set(h.ten, kyHieu);
+            kyHieuTucThi.set(h.ten, kyHieu);
             doi = true;
             if (laThuHoi(h.noiDung)) {                             // thu hồi tin: không phải tin mới
                 // Dòng xem trước vừa đổi từ một tin thật sang "đã thu hồi" → chính tin đó bị thu hồi. Chưa thấy dòng
                 // trước đó (dòng mới cuộn tới, mới tải trang) thì không biết tin nào → bỏ. Tin của mình thì thôi.
-                const cuoi = tinCuoi.get(h.ten);
-                if (isReady && kyHieuTruoc !== undefined && cuoi && !h.laToi && !h.rieng) {
+                const cuoi = sidebarSnapTucThi.get(h.ten) || tinCuoi.get(h.ten);
+                if (isReady && (kyHieuTruoc !== undefined || cuoi) && cuoi && cuoi.chu && !h.laToi && !h.rieng && !laThuHoi(cuoi.chu)) {
                     baoThuHoi({ kind: 'conv', chat: h.ten, nguoi: laNhom ? cuoi.nguoi : h.ten, xemTruoc: cuoi.chu, live: true });
+                    giuSidebarThuHoi(muc, cuoi, h.ten);
                 }
                 return;
             }
+            const cuSu = muc.querySelector('[data-zb-sidebar-giu="1"]');
+            if (cuSu) cuSu.remove();
             const cu = tinCuoi.get(h.ten);
-            tinCuoi.set(h.ten, { nguoi: h.nguoi, chu: h.noiDung, luc: Date.now() });
-            if (chiSuaChu(cu, h)) return;                              // cùng một tin, Zalo chỉ sửa chữ
+            const suaChu = chiSuaChu(cu, h);
+            const cuoiMoi = { nguoi: h.nguoi, chu: h.noiDung, vuaGui: h.vuaGui, rieng: h.rieng, laNhom, file: h.file, daDispatch: true, luc: Date.now() };
+            tinCuoi.set(h.ten, cuoiMoi);
+            sidebarSnapTucThi.set(h.ten, cuoiMoi);
+            if (suaChu) return;                        // cùng một tin, Zalo chỉ sửa chữ ("chúc Cô @..." → "...@Lan")
             // Đoạn chat đang mở thì khung chat báo tin đầy đủ hơn — thanh bên chỉ đưa vào cache
             const live = isReady && h.vuaGui && h.ten !== dangMo;
             dispatch({
@@ -739,8 +1388,11 @@ function quanSatTrang() {
 
     const readyTimer = setInterval(() => {
         const now = Date.now();
-        const quiet = now - lastActivity >= WARMUP_QUIET_MS;
-        if ((now - startedAt >= WARMUP_MIN_MS && quiet) || now - startedAt >= WARMUP_MAX_MS) {
+        const warmupQuiet = choDong(2500, 1100, 4500);
+        const warmupMin = choDong(5000, 2200, 9000);
+        const warmupMax = choDong(30000, 15000, 55000);
+        const quiet = now - lastActivity >= warmupQuiet;
+        if ((now - startedAt >= warmupMin && quiet) || now - startedAt >= warmupMax) {
             clearInterval(readyTimer);
             isReady = true;
             window.__zaloBotReady = true;
@@ -758,28 +1410,46 @@ function quanSatTrang() {
         const title = getChatTitle();
         if (title !== lastTitle) {
             lastTitle = title;
-            settleUntil = Date.now() + SETTLE_MS;
+            settleUntil = Date.now() + choDong(2500, 1200, 4500);
             try { quetThanhGhim(); } catch (e) {}
         }
 
         const items = new Set();
-        const khungDoi = new Set();   // khung tin có sẵn đổi chữ tại chỗ (vd thành "Tin nhắn đã được thu hồi")
+        const khungDoi = new Set();   // khung tin có sẵn đổi chữ/ảnh tại chỗ (hoặc đổi thành "Tin nhắn đã được thu hồi")
+        const thanhBenDoi = new Set();
         let coDoiGhim = false;
         for (const mutation of mutations) {
+            const targetEl = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
+            if (targetEl?.closest?.('[data-zb-antithuhoi], [data-zb-sidebar-giu]')) continue;
+            if (mutation.type === 'attributes') {
+                if (targetEl?.matches?.(SEL.anh) && !targetEl.closest?.('.zavatar, .file-message__container, .image-box__preview-thumb')) {
+                    const khungAnh = targetEl.closest?.(SEL.khungTin);
+                    if (khungAnh) khungDoi.add(khungAnh);
+                }
+                continue;
+            }
             mutation.addedNodes.forEach(node => {
                 if (node.nodeType !== 1 || !node.matches) return;
+                if (node.matches('[data-zb-antithuhoi], [data-zb-sidebar-giu]') || node.closest?.('[data-zb-antithuhoi], [data-zb-sidebar-giu]')) return;
                 if (node.matches(SEL.tinNhan)) items.add(node);
                 else node.querySelectorAll(SEL.tinNhan).forEach(n => items.add(n));
+                if (node.matches(SEL.hoiThoai)) thanhBenDoi.add(node);
+                else node.querySelectorAll?.(SEL.hoiThoai)?.forEach(n => thanhBenDoi.add(n));
                 if (!coDoiGhim && (node.matches(SEL.thanhGhim) || node.querySelector?.(SEL.thanhGhim))) coDoiGhim = true;
             });
-            const goc = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
+            const goc = targetEl;
             const khung = goc?.closest?.(SEL.khungTin);
             if (khung) khungDoi.add(khung);
+            const row = goc?.closest?.(SEL.hoiThoai);
+            if (row) thanhBenDoi.add(row);
             if (!coDoiGhim && goc && (goc.matches?.(SEL.thanhGhim) || goc.closest?.(SEL.thanhGhim))) coDoiGhim = true;
         }
 
         if (coDoiGhim) {
             try { quetThanhGhim(); } catch (e) {}
+        }
+        if (thanhBenDoi.size) {
+            try { batThanhBenTucThi(thanhBenDoi); } catch (e) {}
         }
 
         // 1. Tin nhắn trong khung chat (tin cũ / lịch sử vẫn được đưa vào cache)
@@ -798,22 +1468,29 @@ function quanSatTrang() {
                 dispatch(info, !isHistoryRender && !chenTren.has(item) && !laTinCu(item) && !guiDaLau);
             });
         }
-        // Khung tin có sẵn vừa đổi chữ tại chỗ
-        khungDoi.forEach(khung => { if (khung.isConnected) xetKhungThuHoi(khung, isReady && Date.now() >= settleUntil); });
+        // Khung tin có sẵn vừa đổi chữ hoặc nạp xong ảnh tại chỗ
+        khungDoi.forEach(khung => {
+            if (!khung.isConnected) return;
+            if (!xetKhungThuHoi(khung, isReady && Date.now() >= settleUntil)) {
+                capNhatKhungTinGoc(khung);
+            }
+        });
 
-        // 2. Thanh bên: gom các thay đổi rồi quét một lần
+        // 2. Thanh bên: gom các thay đổi nhẹ để chốt dispatch chuẩn @mention (nhưng snapshot + thu hồi đã chạy 0ms ở trên)
         if (!henQuet) {
             henQuet = setTimeout(() => {
                 henQuet = null;
                 try { quetThanhBen(); } catch (e) { console.warn('[ZaloBot] Lỗi quét thanh bên', e); }
-            }, QUET_THANH_BEN_MS);
+            }, choDong(140, 80, 300));
         }
     });
 
     observer.observe(document.body, {
         childList: true,
         subtree: true,
-        characterData: true
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['src']
     });
     window.__zaloBotObserver = observer;
 }

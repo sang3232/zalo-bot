@@ -1,6 +1,9 @@
 // Nạp .env TRƯỚC mọi module khác (một số module đọc biến môi trường ngay khi được import)
-import 'dotenv/config';
+import './env.js';
+import fs from 'fs';
+import path from 'path';
 import { exec } from 'child_process';
+import { APP_ROOT, getHomeDir } from './paths.js';
 import { initBrowser } from './browser.js';
 import { checkLoginStatus, waitForLogin } from './auth.js';
 import { startMessageListener } from './listener.js';
@@ -14,7 +17,7 @@ import { khoiDongKhoFile } from './khofile.js';
 import { khoiDongBanTin } from './bantin.js';
 import { khoiDongDOMWatchdog, dungDOMWatchdog, layBaoCaoDOMWatchdog } from './domwatchdog.js';
 import { batDauCanhPhien, dungCanhPhien, baoCanQuetQR, baoDaKetNoiLai } from './canhphien.js';
-import { khoiDongGiamSatMang, dungGiamSatMang, ganTrangMang, goTrangMang, baoDangMatKetNoi, baoDaKetNoiZalo, layTrangThaiMang, quanSatMangTrang } from './ketnoimang.js';
+import { khoiDongGiamSatMang, dungGiamSatMang, ganTrangMang, goTrangMang, baoDangMatKetNoi, baoDaKetNoiZalo, layTrangThaiMang, quanSatMangTrang, thoiGianChoDong } from './ketnoimang.js';
 import { datHamKhoiDongLai, batDauLichKhoiDongLai } from './khoidonglai.js';
 import { khoiDongNgayLe } from './ngayle.js';
 import { khoiDongTuDongXoaSuKien } from './sukien.js';
@@ -69,6 +72,18 @@ function setBotStatus(state, detail = '') {
 }
 
 async function main() {
+    const homeDir = getHomeDir();
+    logger.info(`📁 Thư mục dữ liệu (ZALOBOT_HOME): ${homeDir}`);
+    const relHome = path.relative(APP_ROOT, path.resolve(homeDir));
+    const ngoaiRepo = !!relHome && (relHome.startsWith('..') || path.isAbsolute(relHome));
+    if (ngoaiRepo) {
+        const legacyData = path.join(APP_ROOT, 'data');
+        const legacyUser = path.join(APP_ROOT, 'user_data');
+        if ((fs.existsSync(legacyData) && !fs.existsSync(path.join(homeDir, 'data', 'kho.sqlite')))
+            || (fs.existsSync(legacyUser) && !fs.existsSync(path.join(homeDir, 'user_data')))) {
+            logger.warn('Phát hiện dữ liệu cũ còn trong thư mục mã nguồn — chạy `npm run migrate-data` để chuyển sang ZALOBOT_HOME.');
+        }
+    }
     const config = loadConfig();
     const ai = getAiStatus(config);
     logger.info(`Từ khóa khẩn cấp  : ${config.urgentKeywords?.length || 0} từ khóa`);
@@ -173,8 +188,8 @@ async function main() {
                         await xepHang(async () => {
                             if (shuttingDown || reconnecting || !page || page.isClosed()) return;
                             logger.info('[Mất Internet] Tải lại nhẹ trang Zalo Web để nối lại WebSocket sau khi có mạng…');
-                            await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-                            await new Promise(r => setTimeout(r, 4000));
+                            await page.reload({ waitUntil: 'domcontentloaded', timeout: thoiGianChoDong(30000, { minMs: 20000, maxMs: 60000 }) }).catch(() => {});
+                            await new Promise(r => setTimeout(r, thoiGianChoDong(4000, { minMs: 1800, maxMs: 8000 })));
                         });
                     }
                     if (loadConfig().anDaXem?.docBu !== false && coTheTuMo().ok) {
@@ -188,7 +203,7 @@ async function main() {
                 } catch (e) {
                     logger.warn(`[Mất Internet] Lỗi hậu hồi phục: ${e.message}`);
                 }
-            }, 5000).unref?.();
+            }, thoiGianChoDong(5000, { minMs: 2200, maxMs: 9000 })).unref?.();
         }
     });
 
@@ -237,9 +252,10 @@ async function main() {
         heartbeatTimer = setInterval(async () => {
             if (isStale() || reconnecting) return;
             try {
+                const hbTimeout = thoiGianChoDong(HEARTBEAT_TIMEOUT_MS, { minMs: 10000, maxMs: 30000 });
                 await Promise.race([
                     currentPage.evaluate(() => document.title),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('Heartbeat timeout')), HEARTBEAT_TIMEOUT_MS))
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('Heartbeat timeout')), hbTimeout))
                 ]);
             } catch (e) {
                 if (isStale()) return;
@@ -338,7 +354,7 @@ async function main() {
         let lanChoMang = 0;
         try {
             while (!shuttingDown) {
-                let cho = RETRY_DELAY_MS;
+                let cho = thoiGianChoDong(RETRY_DELAY_MS, { minMs: 3000, maxMs: 12000 });
                 if (loiMang) {
                     cho = CHO_MANG_MS[Math.min(lanChoMang++, CHO_MANG_MS.length - 1)];
                     baoDangMatKetNoi('Không kết nối được tới Zalo Web');
@@ -352,7 +368,7 @@ async function main() {
                         process.exit(1);
                     }
                     setBotStatus('reconnecting', `Lần thử ${retryCount}/${MAX_RETRIES}`);
-                    logger.info(`🔄 Thử kết nối lại lần ${retryCount}/${MAX_RETRIES} sau ${RETRY_DELAY_MS / 1000} giây...`);
+                    logger.info(`🔄 Thử kết nối lại lần ${retryCount}/${MAX_RETRIES} sau ${Math.round(cho / 100) / 10} giây...`);
                 }
 
                 // Đóng hẳn browser cũ (giải phóng user_data) trước khi mở lại

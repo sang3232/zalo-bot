@@ -35,13 +35,39 @@ const mock = http.createServer(async (req, res) => {
     mockRequests.push(body);
     const schema = body.response_format?.json_schema?.name;
     let answer;
+    const msgContent = body.messages.at(-1)?.content;
+    const coAnh = Array.isArray(msgContent) && msgContent.some(p => p?.type === 'image_url');
+    const chu = Array.isArray(msgContent)
+        ? msgContent.filter(p => p?.type === 'text').map(p => p.text).join('\n')
+        : String(msgContent || '');
     if (schema === 'chep_anh') {
         answer = { noi_dung: 'THỜI KHOÁ BIỂU LỚP 10A1\nThứ 2 | Toán | Văn\nThứ 6 | Sinh học | Sử' };
     } else if (schema === 'chi_muc_file') {
-        const chu = String(body.messages.at(-1).content);
-        answer = /sinh/i.test(chu)
-            ? { tom_tat: 'Đề cương ôn tập Sinh học RA1, hạn nộp thứ 6.', loai: 'đề cương', chu_de: 'Sinh học', nhan: ['RA1', 'ôn tập'], ten_goi_y: 'Đề cương Sinh: RA1 / HK1' }
-            : { tom_tat: 'Thời khoá biểu lớp 10A1.', loai: 'thời khoá biểu', chu_de: '', nhan: ['10A1'], ten_goi_y: 'Thời khoá biểu 10A1' };
+        if (coAnh && /anh_msg42_1\.png/i.test(chu)) {
+            answer = {
+                tom_tat: 'Thời khoá biểu lớp 10A1.',
+                loai: 'thời khoá biểu',
+                la_rac: false,
+                chu_de: '',
+                nhan: ['10A1'],
+                ten_goi_y: 'Thời khoá biểu 10A1',
+                chu_trong_anh: 'THỜI KHOÁ BIỂU LỚP 10A1\nThứ 2 | Toán | Văn\nThứ 6 | Sinh học | Sử'
+            };
+        } else if (coAnh && /zalo_photo_8812|zalo_photo_cu_8813/i.test(chu)) {
+            answer = {
+                tom_tat: 'Ảnh chế trêu đùa trong nhóm chat, không có thông tin cần lưu.',
+                loai: 'meme',
+                la_rac: true,
+                chu_de: '',
+                nhan: ['meme', 'giải trí'],
+                ten_goi_y: 'Ảnh chế trêu đùa nhóm',
+                chu_trong_anh: ''
+            };
+        } else {
+            answer = /sinh/i.test(chu)
+                ? { tom_tat: 'Đề cương ôn tập Sinh học RA1, hạn nộp thứ 6.', loai: 'đề cương', la_rac: false, chu_de: 'Sinh học', nhan: ['RA1', 'ôn tập'], ten_goi_y: 'Đề cương Sinh: RA1 / HK1', chu_trong_anh: '' }
+                : { tom_tat: 'Thời khoá biểu lớp 10A1.', loai: 'thời khoá biểu', la_rac: false, chu_de: '', nhan: ['10A1'], ten_goi_y: 'Thời khoá biểu 10A1', chu_trong_anh: '' };
+        }
     } else {
         answer = {};
     }
@@ -126,10 +152,11 @@ test('tên gợi ý bỏ ký tự cấm trong tên file', f1.tenGoiY, 'Đề cư
 test('chữ trích giữ nguyên', f1.chu, deCuong);
 test('hai file cùng nội dung: một file dùng lại kết quả của file kia', [banSao.trangThai, banSao.tomTat, [f1, banSao].filter(f => f.lyDo.startsWith('cùng nội dung')).length], ['xong', f1.tomTat, 1]);
 const anh = theoTen('anh_msg42_1.png');
-test('ảnh không OCR được → GLM chép chữ rồi tóm tắt', [anh.trangThai, anh.lyDo, khofile.layFile(anh.ma).chu.startsWith('THỜI KHOÁ BIỂU')], ['xong', 'GLM chép chữ trong ảnh', true]);
+test('ảnh không OCR được → Vision AI đọc trực tiếp ảnh + tóm tắt 1 bước', [anh.trangThai, anh.lyDo, khofile.layFile(anh.ma).chu.startsWith('THỜI KHOÁ BIỂU')], ['xong', 'AI đọc ảnh trực tiếp', true]);
 test('loại không đọc → bỏ qua, không gọi AI', [theoTen('video.mp4').trangThai, theoTen('video.mp4').lyDo], ['bo_qua', 'bot không đọc loại file .mp4']);
-// 6 file dùng AI (đề cương, ảnh, thông báo, ghi chú, bí mật, tkb); ảnh tốn 2 yêu cầu (chép + tóm tắt) nhưng 1 lượt
-test('số yêu cầu AI: mỗi nội dung một lần (ảnh thêm 1 lần chép)', [mockRequests.length, soChep()], [7, 1]);
+// 6 file dùng AI (đề cương, ảnh, thông báo, ghi chú, bí mật, tkb): ảnh gửi trực tiếp qua Vision nên chỉ tốn đúng 1 yêu cầu
+const coAnhVision = mockRequests.some(r => Array.isArray(r.messages?.at(-1)?.content) && r.messages.at(-1).content.some(p => p?.type === 'image_url'));
+test('số yêu cầu AI: mỗi nội dung đúng 1 lần (ảnh dùng Vision trực tiếp, không gọi chep_anh)', [mockRequests.length, soChep(), coAnhVision], [6, 0, true]);
 let tk = khofile.thongKeFile();
 test('thống kê', [tk.tong, tk.xong, tk.boQua, tk.luotAIConLai], [8, 7, 1, 4]);
 
@@ -364,6 +391,124 @@ test('timFile đồng nghĩa: "khẩu hiệu" khớp backdrop/banner chào mừn
     test('timFile xếp bản chính thức cao hơn bản nháp cùng chủ đề',
         iChinhThuc >= 0 && iNhap > iChinhThuc,
         true);
+}
+
+// ---------- Vision-first cho tài liệu Office (.docx) + ngữ cảnh xung quanh ----------
+section('Vision-first cho tài liệu .docx (số thập phân không bị coi là rác) + ngữ cảnh chat');
+{
+    const { execFileSync } = await import('child_process');
+    const docxRel = 'files/2026-11-09/1794200000050_de_cuong_vat_ly.docx';
+    const docxAbs = path.join(DATA, docxRel);
+    fs.mkdirSync(path.dirname(docxAbs), { recursive: true });
+    const pyBin = process.env.ZALOBOT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+    execFileSync(pyBin, ['-c', `
+import docx, sys
+d = docx.Document()
+d.add_heading('DE CUONG ON TAP VAT LY 11', level=1)
+d.add_paragraph('Thong so thi nghiem do duoc: 31.2, 31.4 va 31.6 do C.')
+d.add_paragraph('Han nop bao cao: thu 6 tuan nay tai phong Lab 302.')
+d.save(sys.argv[1])
+`, docxAbs], { timeout: 15000 });
+
+    const mocFile = Date.now();
+    kho.luuTin({ sender: 'Lớp 10A1', groupName: 'Lớp 10A1', isGroup: true, nguoiGui: 'Cô Lan', content: 'Cô gửi bản đề cương Vật lý giữa kỳ mới nhất nha cả lớp', kind: 'chat', guiLuc: mocFile - 120000 });
+    kho.luuTin({ sender: 'Lớp 10A1', groupName: 'Lớp 10A1', isGroup: true, nguoiGui: 'Hùng', content: 'Cảm ơn cô, để tụi em tải đề cương Vật lý làm bài ạ', kind: 'chat', guiLuc: mocFile - 30000 });
+
+    const maDocx = khofile.ghiNhan({ duong: docxAbs, nguon: 'zalo', doanChat: 'Lớp 10A1', nguoiGui: 'Cô Lan', ten: 'de_cuong_vat_ly.docx' });
+    const reqTruocDocx = mockRequests.length;
+    await khofile.lapChiMuc();
+    const rowDocx = khofile.layFile(maDocx);
+    const reqDocx = mockRequests.slice(reqTruocDocx).find(r => r.response_format?.json_schema?.name === 'chi_muc_file');
+    const docxContent = reqDocx?.messages?.at(-1)?.content;
+    const docxCoAnh = Array.isArray(docxContent) && docxContent.some(p => p?.type === 'image_url');
+    const docxText = Array.isArray(docxContent) ? docxContent.filter(p => p?.type === 'text').map(p => p.text).join('\n') : String(docxContent || '');
+    test('.docx có số thập phân 31.2/31.4 vẫn là xong (không vào mục rác), gửi kèm ảnh trang cho Vision & có ngữ cảnh xung quanh',
+        [
+            rowDocx?.trangThai,
+            rowDocx?.lyDo?.includes('ảnh trang tài liệu'),
+            docxCoAnh,
+            docxText.includes('NGỮ CẢNH TIN NHẮN XUNG QUANH'),
+            docxText.includes('đề cương Vật lý giữa kỳ'),
+            docxText.includes('tải đề cương Vật lý'),
+            docxText.includes('CHỮ TRÍCH XUẤT BỔ TRỢ')
+        ],
+        ['xong', true, true, true, true, true, true]);
+
+    const memeRel = 'files/2026-11-09/1794200000051_zalo_photo_8812.png';
+    const memeAbs = path.join(DATA, memeRel);
+    const baoVeRel = 'files/2026-11-09/1794200000052_zalo_photo_8812_tha_tay.png';
+    const baoVeAbs = path.join(DATA, baoVeRel);
+    const pngNho = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    fs.writeFileSync(memeAbs, pngNho);
+    fs.writeFileSync(baoVeAbs, Buffer.concat([pngNho, Buffer.from('\0')]));
+
+    const mocMeme = Date.now();
+    kho.luuTin({ sender: 'Hội 12A', groupName: 'Hội 12A', isGroup: true, nguoiGui: 'Nam', content: 'Haha coi tấm ảnh chế này hài xỉu :)))', kind: 'chat', guiLuc: mocMeme - 10000 });
+    const maMeme = khofile.ghiNhan({ duong: memeAbs, nguon: 'anh_zalo', doanChat: 'Hội 12A', nguoiGui: 'Nam', ten: 'zalo_photo_8812.png' });
+    const maBaoVe = khofile.ghiNhan({ duong: baoVeAbs, nguon: 'tha_tay', doanChat: 'Kho riêng', nguoiGui: 'Tôi', ten: 'zalo_photo_8812_tha_tay.png' });
+
+    const reqTruocMeme = mockRequests.length;
+    await khofile.lapChiMuc();
+    const reqMeme = mockRequests.slice(reqTruocMeme).find(r => {
+        const mc = r?.messages?.at(-1)?.content;
+        const txt = Array.isArray(mc) ? mc.filter(p => p?.type === 'text').map(p => p.text).join('\n') : String(mc || '');
+        return txt.includes('Tên file: zalo_photo_8812.png');
+    });
+    const memeMc = reqMeme?.messages?.at(-1)?.content;
+    const memeCoAnh = Array.isArray(memeMc) && memeMc.some(p => p?.type === 'image_url');
+    const memeTxt = Array.isArray(memeMc) ? memeMc.filter(p => p?.type === 'text').map(p => p.text).join('\n') : '';
+    const rowMeme = khofile.layFile(maMeme);
+    const rowBaoVe = khofile.layFile(maBaoVe);
+    test('Ảnh meme đưa vào Vision AI + ngữ cảnh chat → đẩy sang Mục rác; ảnh thả tay được bảo vệ khỏi Mục rác',
+        [
+            memeCoAnh,
+            memeTxt.includes('NGỮ CẢNH TIN NHẮN XUNG QUANH') && memeTxt.includes('hài xỉu'),
+            rowMeme?.trangThai,
+            rowBaoVe?.trangThai
+        ],
+        [true, true, 'rac', 'xong']);
+
+    // ---------- Đọc lại hàng loạt kèm ngữ cảnh & lọc Mục rác ----------
+    section('Đọc lại hàng loạt kèm ngữ cảnh & lọc Mục rác (docLaiTatCa + /api/files/reread-all)');
+    const oldImgRel = 'files/2026-11-09/1794200000053_zalo_photo_cu_8813.png';
+    const oldImgAbs = path.join(DATA, oldImgRel);
+    fs.writeFileSync(oldImgAbs, Buffer.concat([pngNho, Buffer.from('\x01\x02')]));
+    const mocCuImg = Date.now();
+    kho.luuTin({ sender: 'Hội 12A', groupName: 'Hội 12A', isGroup: true, nguoiGui: 'Nam', content: 'Haha ảnh chế cũ trong nhóm nè :)))', kind: 'chat', guiLuc: mocCuImg - 5000 });
+    const maCuImg = khofile.ghiNhan({ duong: oldImgAbs, nguon: 'anh_zalo', doanChat: 'Hội 12A', nguoiGui: 'Nam', ten: 'zalo_photo_cu_8813.png' });
+    kho.moKho().prepare("UPDATE file SET trang_thai = 'khong_chu', ly_do = 'GLM chép chữ trong ảnh', chu = 'Ảnh cũ từ điển vật lý', tom_tat = 'Tóm tắt cũ cần giữ lúc chờ' WHERE id = ?").run(maCuImg);
+
+    const kqApiReread = await request({ method: 'POST', path: '/api/files/reread-all', headers: js, body: { phamVi: 'chua_vision' } });
+    const cuTrongCho = khofile.layFile(maCuImg);
+    const timTrongCho = cuTrongCho?.tomTat === 'Tóm tắt cũ cần giữ lúc chờ'
+        && khofile.timFile({ tuKhoa: 'lịch giảng dạy' }).file.some(f => f.ten === 'tkb.txt');
+    const docxTrongCho = khofile.layFile(maDocx);
+
+    await khofile.lapChiMuc();
+    const cuSauVision = khofile.layFile(maCuImg);
+    const reqCu = mockRequests.slice(reqTruocMeme).reverse().find(r => {
+        const mc = r?.messages?.at(-1)?.content;
+        const txt = Array.isArray(mc) ? mc.filter(p => p?.type === 'text').map(p => p.text).join('\n') : String(mc || '');
+        return txt.includes('Tên file: zalo_photo_cu_8813.png');
+    });
+    const reqCuMc = reqCu?.messages?.at(-1)?.content;
+    const cuCoAnh = Array.isArray(reqCuMc) && reqCuMc.some(p => p?.type === 'image_url');
+    const cuCoNguCanh = Array.isArray(reqCuMc) && reqCuMc.filter(p => p?.type === 'text').map(p => p.text).join('\n').includes('ảnh chế cũ trong nhóm');
+    test('docLaiTatCa + /api/files/reread-all giữ tìm kiếm lúc chờ, bỏ qua camDoc & file đã đọc Vision, đọc lại đưa meme vào Mục rác',
+        [
+            kqApiReread.status,
+            kqApiReread.json?.ok,
+            kqApiReread.json?.daXepHang >= 1,
+            kqApiReread.json?.boQuaCamDoc >= 1,
+            kqApiReread.json?.boQuaDaMoi >= 1,
+            cuTrongCho?.trangThai,
+            timTrongCho,
+            docxTrongCho?.trangThai,
+            cuCoAnh,
+            cuCoNguCanh,
+            cuSauVision?.trangThai
+        ],
+        [200, true, true, true, true, 'cho_ai', true, 'xong', true, true, 'rac']);
 }
 
 server.close();

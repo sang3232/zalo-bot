@@ -49,7 +49,7 @@ export function ngayThangHopLe(day, month, year = null) {
     return true;
 }
 
-/** Tìm các ngày vô lý trong văn bản (VD: 30/2, 31/4, 29/2/2026) */
+/** Tìm các ngày vô lý trong văn bản (VD: 30/2, 31/4, 29/2/2026) — tránh nhận nhầm số thập phân trong tài liệu (VD: 31.2, 31.4). */
 export function timNgayVoLy(text) {
     const s = String(text || '').normalize('NFC').toLowerCase();
     const out = [];
@@ -60,12 +60,28 @@ export function timNgayVoLy(text) {
             out.push(raw);
         }
     };
-    for (const m of s.matchAll(/(?<![\p{L}\p{N}])(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2,4}))?(?![\p{L}\p{N}])/gu)) {
+    for (const m of s.matchAll(/(?<![\p{L}\p{N}])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\p{L}\p{N}])/gu)) {
         const d = +m[1], mo = +m[2], y = m[3] ? +m[3] : null;
         if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) push(m[0], d, mo, y);
     }
+    for (const m of s.matchAll(/(?<![\p{L}\p{N}])(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?(?![\p{L}\p{N}])/gu)) {
+        const d = +m[1], mo = +m[2], y = m[3] ? +m[3] : null;
+        if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) continue;
+        // Dấu chấm không có năm (vd 31.2, 31.4): chỉ coi là ngày khi đứng ngay sau từ khóa ngày tháng, không phải số thập phân/%/đo lường
+        if (!m[3]) {
+            const truoc = s.slice(Math.max(0, m.index - 16), m.index);
+            const sau = s.slice(m.index + m[0].length, m.index + m[0].length + 8);
+            if (!/(?:ngày|ngay|mùng|mung|hạn|han|lúc|luc|từ|tu|đến|den)\s*$/u.test(truoc)) continue;
+            if (/^\s*(?:%|kg|km|cm|mm|m|g|mg|ml|l|đ|d|usd|vnd|trieu|ty)\b/u.test(sau)) continue;
+        }
+        push(m[0], d, mo, y);
+    }
     for (const m of s.matchAll(/(?<![\p{L}\p{N}])(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?(?![\p{L}\p{N}/])/gu)) {
         const d = +m[1], mo = +m[2], y = m[3] ? +m[3] : null;
+        if (!m[3]) {
+            const truoc = s.slice(Math.max(0, m.index - 16), m.index);
+            if (!/(?:ngày|ngay|mùng|mung|hạn|han|lúc|luc|từ|tu|đến|den)\s*$/u.test(truoc)) continue;
+        }
         if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) push(m[0], d, mo, y);
     }
     for (const m of s.matchAll(/(?:ngày|ngay)\s+(\d{1,2})\s+(?:tháng|thang)\s+(\d{1,2})(?:\s+(?:năm|nam)\s+(\d{4}))?/giu)) {
@@ -323,7 +339,9 @@ const TU_KHOA_MEDIA_RAC_RE = /\b(?:anh\s+dim|dim\s+hang|mat\s+he|hai\s+vcl|hai\s
  * Phân tích xem ảnh / video / file có phải là trò đùa, meme, ảnh chế, rác không quan trọng.
  * Giúp tiết kiệm token gọi AI Vision và tránh làm ô nhiễm danh sách tài liệu / lịch hẹn.
  */
-export function phanTichFileDua({ tenFile = '', duong = '', textKem = '', textOcr = '' } = {}) {
+export function phanTichFileDua({ tenFile = '', duong = '', textKem = '', textOcr = '', laAnh = false } = {}) {
+    const ext = String(duong || tenFile || '').split('.').pop()?.toLowerCase() || '';
+    const laTepAnh = !!laAnh || /^(png|jpe?g|webp|bmp|gif)$/i.test(ext);
     const tenNorm = removeVietnameseTones(String(tenFile || duong || '').toLowerCase()).replace(/[^a-z0-9]+/g, '_');
     const kemNorm = chuanHoaVanBan(textKem || '');
     const ocrNorm = chuanHoaVanBan(textOcr || '');
@@ -351,19 +369,19 @@ export function phanTichFileDua({ tenFile = '', duong = '', textKem = '', textOc
                     diemDua: kqKem.diemDua
                 };
             }
-            if (TU_KHOA_MEDIA_RAC_RE.test(kemNorm) && kqKem.diemDua >= 2) {
+            if (TU_KHOA_MEDIA_RAC_RE.test(kemNorm) && (kqKem.diemDua >= 2 || laTepAnh)) {
                 return {
                     laRac: true,
                     lyDo: 'Tin nhắn kèm chia sẻ ảnh dìm / meme / video hài hước',
                     loai: 'meme',
-                    diemDua: 4
+                    diemDua: Math.max(4, kqKem.diemDua)
                 };
             }
         }
     }
 
-    // 3. Phân tích nội dung OCR của ảnh (nếu có)
-    if (textOcr) {
+    // 3. Chỉ xét nhanh chữ OCR trên ảnh hoặc đoạn chữ cực ngắn (không dùng regex đùa để tự loại tài liệu dài Word/PDF/Excel thật)
+    if (textOcr && (laTepAnh || String(textOcr).trim().length <= 500)) {
         const kqOcr = phanTichTinHieuDua(textOcr);
         if (!kqOcr.coPivotingThat && (kqOcr.coNgayVoLy || kqOcr.coPhiThucTe || (kqOcr.diemDua >= 5 && TU_KHOA_MEDIA_RAC_RE.test(ocrNorm)))) {
             return {

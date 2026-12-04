@@ -306,10 +306,17 @@ document.getElementById('dsHoiThoai').addEventListener('click', async (e) => {
   fetch(url, { method: 'POST', mode: 'no-cors', body: 'params=gia' }).catch(() => { daXem.loi++; });
 });
 
-// Người gửi thu hồi một tin đang hiện trong khung chat: Zalo đổi chữ trong khung tin (giữ id)
+// Người gửi thu hồi một tin đang hiện trong khung chat: Zalo đổi nội dung bong bóng thành "Tin nhắn đã được thu hồi" (giữ id)
 window.thuHoiTin = function (id) {
-  const chu = document.getElementById(id).querySelector('.text-message .text');
-  chu.textContent = 'Tin nhắn đã được thu hồi';
+  const khung = document.getElementById(id);
+  if (!khung) return;
+  const chu = khung.querySelector('.text-message .text');
+  if (chu) {
+    chu.textContent = 'Tin nhắn đã được thu hồi';
+    return;
+  }
+  const ma = khung.querySelector('.message-action');
+  if (ma) ma.innerHTML = '<div class="text-message"><span class="text">Tin nhắn đã được thu hồi</span></div>';
 };
 
 window.thaTim = function () {

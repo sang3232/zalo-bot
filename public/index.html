@@ -396,6 +396,14 @@
             <button class="btn btn-primary" type="submit">Tìm</button>
           </div>
         </form>
+        <div class="card" id="recalledCamDocBox" hidden>
+          <div class="card-head">
+            <h2>Tin vừa thu hồi từ danh sách Cấm đọc</h2>
+            <button class="btn btn-sm" type="button" id="clearCamDocRecallsBtn">Xoá danh sách</button>
+          </div>
+          <p class="muted small">Chỉ lưu riêng các tin vừa bị thu hồi (không đưa tin thường của đoạn chat Cấm đọc vào AI hay Kho).</p>
+          <ul class="feed" id="recalledCamDocList"></ul>
+        </div>
         <div class="card">
           <div class="card-head"><h2>Kết quả</h2><span class="muted small" id="msgSearchInfo">Chọn bộ lọc rồi bấm Tìm</span></div>
           <ul class="feed tall" id="msgSearchList"></ul>
@@ -584,6 +592,7 @@
         <div><h1 id="h-files">Kho file</h1><p>File bot đã lưu: tải từ Zalo, ảnh trong tin, file bạn thả vào <code>data/hop_file</code>, file tài liệu. Bot trích chữ, tóm tắt, gắn nhãn để bạn và trợ lý tìm lại; không mở file bằng ứng dụng, không xoá file.</p></div>
         <div class="toolbar">
           <button class="btn" type="button" id="filesSort" title="Bot đề xuất chuyển file chưa xếp vào thư mục theo chủ đề / đoạn chat, đổi sang tên gợi ý; file trùng nội dung vào _trung_lap. Bạn xem trước, tích chọn rồi duyệt."><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 14h6"/></svg>Đề xuất sắp xếp</button>
+          <button class="btn" type="button" id="filesRereadContext" title="Xếp hàng đọc lại các ảnh và file cũ bằng Vision trực tiếp kết hợp ngữ cảnh tin nhắn xung quanh để lọc meme/rác sang Mục rác và tóm tắt chính xác hơn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><path d="M9 12l2 2 4-4"/></svg>Đọc lại kèm ngữ cảnh</button>
           <button class="btn" type="button" id="filesRescan"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>Quét lại</button>
         </div>
       </header>
@@ -710,7 +719,7 @@
     <!-- ================= CÀI ĐẶT ================= -->
     <section class="view" id="view-settings" aria-labelledby="h-settings">
       <header class="view-head">
-        <div><h1 id="h-settings">Cài đặt</h1><p>Lưu vào <code>config/config.json</code> và áp dụng ngay, không cần chạy lại bot.</p></div>
+        <div><h1 id="h-settings">Cài đặt</h1><p id="settingsPathNote">Lưu vào <code>config.json</code> và áp dụng ngay, không cần chạy lại bot.</p></div>
       </header>
 
       <div class="settings-layout">
@@ -824,6 +833,9 @@
               <div class="row">
                 <label>Đường dẫn llama-server.exe<input name="localAiBinPath" maxlength="400" spellcheck="false"></label>
                 <label>Đường dẫn model GGUF<input name="localAiModelPath" maxlength="400" spellcheck="false"></label>
+              </div>
+              <div class="row">
+                <label>Đường dẫn mmproj (Vision đọc ảnh)<input name="localAiMmprojPath" maxlength="400" spellcheck="false" placeholder="Để trống nếu chỉ chạy chữ"></label>
               </div>
               <label class="switch"><input type="checkbox" name="localAiChanGame"><span>Tự tắt ngay khi chơi game (toàn màn hình D3D, tên tiến trình game hoặc tiến trình 3D ăn nhiều VRAM)</span></label>
               <label class="switch"><input type="checkbox" name="localAiChanMatSac"><span>Tự tắt ngay khi laptop không cắm sạc</span></label>
@@ -976,6 +988,9 @@
               <label class="switch"><input type="checkbox" name="tuMoChat"><span>Bot tự mở đoạn chat có ảnh / file mới để đọc, xong quay về My Documents</span></label>
               <label class="switch"><input type="checkbox" name="docDuTinBiCat"><span>Tin dài ở đoạn chat đang đóng bị Zalo cắt "…" → bot mở chat lấy bản đủ rồi mới xét (tối đa ~20 giây)</span></label>
               <label class="switch"><input type="checkbox" name="docBu"><span>Bot chạy lại sau khi tắt → mở các đoạn chat có tin trong lúc tắt, đọc bù vào kho</span></label>
+              <label class="switch"><input type="checkbox" name="thoiGianChoDong"><span>Tự co giãn thời gian chờ kéo chat / nạp ảnh theo tốc độ mạng (mạng nhanh chờ ngắn, mạng yếu tăng đệm)</span></label>
+              <label class="switch"><input type="checkbox" name="giuTinThuHoiTrenWeb"><span>Bắt luồng thu hồi &amp; giữ lại nội dung/ảnh gốc ngay trên Zalo Web (tránh bị ẩn tin thu hồi)</span></label>
+              <label class="switch"><input type="checkbox" name="chongThuHoiCamDoc"><span>Vẫn giữ &amp; báo tin thu hồi với người/đoạn chat Cấm đọc (chỉ giữ khi bị thu hồi, không cho AI đọc tin thường)</span></label>
               <div class="doc-bu-box" id="docBuBox">
                 <strong class="small"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></svg>Đọc bù một khoảng thời gian</strong>
                 <div class="row doc-bu-row">
@@ -1052,6 +1067,7 @@
               <button class="btn btn-primary" type="button" id="backupDownloadBtn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Tải bản sao lưu JSON</button>
             </div>
             <p class="muted small">Tệp JSON gồm cấu hình (<code>config.json</code>), danh sách công việc, hồ sơ "về bạn / ai là ai", toàn bộ tài liệu AI và sổ ghi nhớ đoạn chat. <strong>Không bao giờ</strong> chứa API key hay token phiên.</p>
+            <p class="muted small" id="backupDataPaths" hidden></p>
           </div>
 
           <div class="card" id="set-notify">

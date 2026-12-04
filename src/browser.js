@@ -1,17 +1,13 @@
 import { chromium } from 'playwright';
 import path from 'path';
 import { execFile } from 'child_process';
-import { fileURLToPath } from 'url';
 import { ganAnDaXem } from './andaxem.js';
 import { loadConfig } from './config.js';
+import { thoiGianChoDong } from './ketnoimang.js';
+import { getUserDataDir } from './paths.js';
 
 const tatGpu = () => { try { return loadConfig().tietKiem?.tatGpu !== false; } catch { return true; } };
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const userDataDir = path.resolve(__dirname, '../user_data');
-
-// Edge / Chromium cũ của bot còn giữ thư mục phiên (bot trước tắt đột ngột, hoặc lần mở trước hỏng giữa chừng)
 const PHIEN_BI_GIU = /Opening in existing browser session|ProcessSingleton|SingletonLock|profile (?:is|appears to be) (?:already )?in use|user data directory is already in use/i;
 
 /**
@@ -19,7 +15,7 @@ const PHIEN_BI_GIU = /Opening in existing browser session|ProcessSingleton|Singl
  * duyệt của Chủ nhân hay thư mục khác như "user_data_cu"). Chỉ trên Windows.
  * @returns {Promise<number>} số tiến trình đã đóng
  */
-export function dongTrinhDuyetCuaBot(thuMuc = userDataDir) {
+export function dongTrinhDuyetCuaBot(thuMuc = getUserDataDir()) {
     if (process.platform !== 'win32') return Promise.resolve(0);
     const lenh = [
         '$p = [regex]::Escape($env:ZB_USER_DATA)',
@@ -39,6 +35,7 @@ export function dongTrinhDuyetCuaBot(thuMuc = userDataDir) {
  * @param {boolean} headless - Chạy ẩn hay hiện cửa sổ
  */
 export async function initBrowser(headless = false) {
+    const userDataDir = getUserDataDir();
     // BROWSER_CHANNEL=msedge: dùng Edge có sẵn trên máy khi chưa tải Chromium của Playwright
     const channel = process.env.BROWSER_CHANNEL || undefined;
     console.log(`[Browser] Đang khởi động ${channel || 'Chromium'} (${headless ? 'Chế độ Chạy Ẩn Headless' : 'Chế độ Hiện Cửa Sổ'})...`);
@@ -89,7 +86,7 @@ export async function initBrowser(headless = false) {
         context.on('page', (p) => { ganAnDaXem(p).catch(() => {}); });
 
         console.log('[Browser] Đang mở https://chat.zalo.me...');
-        await page.goto('https://chat.zalo.me', { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.goto('https://chat.zalo.me', { waitUntil: 'domcontentloaded', timeout: thoiGianChoDong(45000, { minMs: 30000, maxMs: 90000 }) });
 
         return { context, page };
     } catch (e) {

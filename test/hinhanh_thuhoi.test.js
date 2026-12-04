@@ -465,6 +465,78 @@ if (browser) {
             filesUiText?.includes('Tin gốc đã thu hồi')
         ], [true, true, true]);
 
+        // Kiểm tra chống thu hồi cho camDoc: cách ly hoàn toàn khỏi DB thường & /api/messages, chỉ hiện ở kho riêng
+        const { xuLyThuHoi: xuLyThuHoiCamDoc, layThuHoiCamDoc, xoaThuHoiCamDoc } = await import('../src/thuhoi.js');
+        xoaThuHoiCamDoc();
+        const kqCamDoc = await xuLyThuHoiCamDoc({
+            chat: 'Nhóm Bí Mật',
+            msgId: 'bb_msg_id_1794699999999_1',
+            nguoi: 'X',
+            xemTruoc: 'Tin mật vừa thu hồi sau 0.2s',
+            anhDataUrls: ['data:image/png;base64,' + PNG_NET.toString('base64')],
+            live: true
+        });
+        const dsCamDoc = layThuHoiCamDoc();
+        const apiCamDocRecalls = JSON.parse((await httpReq('/api/recalls/camdoc', { headers: authHeaders })).body.toString());
+        const apiThuHoiThuong = JSON.parse((await httpReq('/api/messages?thuhoi=1', { headers: authHeaders })).body.toString());
+        const thuongCoBiMat = timTin({ doanChat: 'Nhóm Bí Mật', boQuaChat: [] }).tin.length > 0
+            || (apiThuHoiThuong.tin || []).some(t => /Nhóm Bí Mật/i.test(t.groupName || t.sender || ''));
+        test('camDoc bật chống thu hồi: chỉ lưu riêng vào kho thu hồi, không lọt vào DB/API thường', [
+            kqCamDoc.camDoc,
+            kqCamDoc.tin.length,
+            dsCamDoc.length,
+            (apiCamDocRecalls.items || []).some(r => r.chat === 'Nhóm Bí Mật' && typeof r.anh?.[0] === 'string' && r.anh[0].startsWith('data:image/png;base64,')),
+            thuongCoBiMat
+        ], [true, 1, 1, true, false]);
+
+        await page.click('.nav-item[data-view="agent"]');
+        await page.click('#agentTabs button[data-tab="search"]');
+        await page.evaluate(() => {
+            const cbThuHoi = document.querySelector('#msgSearchForm input[name="thuhoi"]');
+            const cbAnh = document.querySelector('#msgSearchForm input[name="anh"]');
+            if (cbAnh && cbAnh.checked) cbAnh.click();
+            if (cbThuHoi && !cbThuHoi.checked) cbThuHoi.click();
+            if (cbThuHoi && cbThuHoi.checked) document.querySelector('#msgSearchForm button[type="submit"]')?.click();
+        });
+        await page.waitForSelector('#recalledCamDocBox:not([hidden]) #recalledCamDocList .msg-img-btn img');
+        const camDocUiInfo = await page.evaluate(() => {
+            const box = document.getElementById('recalledCamDocBox');
+            const img = box?.querySelector('#recalledCamDocList .msg-img-btn img');
+            return {
+                text: box?.textContent || '',
+                imgOk: !!img && img.complete && img.naturalWidth > 0
+            };
+        });
+        page.once('dialog', d => d.accept().catch(() => {}));
+        await page.click('#clearCamDocRecallsBtn');
+        await page.waitForFunction(() => document.getElementById('recalledCamDocBox')?.hidden === true);
+
+        const cfgGoc = fs.readFileSync(process.env.ZALOBOT_CONFIG, 'utf8');
+        try {
+            const cfgParsed = JSON.parse(cfgGoc);
+            cfgParsed.anDaXem = { ...(cfgParsed.anDaXem || {}), chongThuHoiCamDoc: false };
+            fs.writeFileSync(process.env.ZALOBOT_CONFIG, JSON.stringify(cfgParsed));
+            const tTat = new Date(Date.now() + 300000);
+            fs.utimesSync(process.env.ZALOBOT_CONFIG, tTat, tTat);
+            const kqTat = await xuLyThuHoiCamDoc({
+                chat: 'Nhóm Bí Mật',
+                msgId: 'bb_msg_id_1794699999999_2',
+                nguoi: 'X',
+                xemTruoc: 'Tin này phải bị bỏ qua',
+                live: true
+            });
+            test('UI kho thu hồi camDoc hiện ảnh/badge, xoá sạch sạch sẽ & tắt công tắc thì bỏ qua', [
+                camDocUiInfo.text.includes('Nhóm Bí Mật') && camDocUiInfo.text.includes('Cấm đọc') && camDocUiInfo.text.includes('Tin mật vừa thu hồi sau 0.2s'),
+                camDocUiInfo.imgOk,
+                layThuHoiCamDoc().length,
+                kqTat.tin.length
+            ], [true, true, 0, 0]);
+        } finally {
+            fs.writeFileSync(process.env.ZALOBOT_CONFIG, cfgGoc);
+            const tKhoiPhuc = new Date(Date.now() + 400000);
+            fs.utimesSync(process.env.ZALOBOT_CONFIG, tKhoiPhuc, tKhoiPhuc);
+        }
+
         test('Không có lỗi JS hoặc CSP trên trình duyệt', uiErrors, []);
         await uiCtx.close();
     } finally {

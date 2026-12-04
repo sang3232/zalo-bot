@@ -1,10 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { getLogDir } from './paths.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const logsDir = process.env.ZALOBOT_LOG_DIR || path.resolve(__dirname, '../logs');
+const logsDir = getLogDir();
 
 // Đảm bảo thư mục logs luôn tồn tại
 if (!fs.existsSync(logsDir)) {
